@@ -859,21 +859,47 @@ export function isDeckPaused(materiaNome?: string | null, customList?: string[])
   return list.includes(lower);
 }
 
-/** Pausa ou retoma as revisões diárias de um deck e sincroniza localmente e na nuvem */
-export async function setDeckPaused(
-  materiaNome: string,
+let syncPausedDecksTimer: ReturnType<typeof setTimeout> | null = null;
+let pendingDecksToSync: string[] | null = null;
+
+async function syncPausedDecksToCloud(list: string[]) {
+  try {
+    const auth = await getAuthedClient();
+    if (!auth) return;
+    const perfil = await ensurePerfil();
+    const modulos = perfil?.modulos_ativos ?? { revisao: true };
+    await auth.supabase
+      .from("perfis")
+      .update({
+        modulos_ativos: {
+          ...modulos,
+          decks_pausados: list,
+        },
+      })
+      .eq("user_id", auth.userId);
+  } catch (err) {
+    console.warn("[revisao] sync paused decks supabase:", err);
+  }
+}
+
+/** Pausa ou retoma as revisões diárias de múltiplos decks de uma vez (operação atômica) */
+export async function setDecksPaused(
+  materiaNomes: string[],
   paused: boolean,
 ): Promise<string[]> {
-  const trimmed = materiaNome.trim().toLowerCase();
-  if (!trimmed) return getPausedDeckNames();
-
   const current = getPausedDeckNames();
   const set = new Set(current);
-  if (paused) {
-    set.add(trimmed);
-  } else {
-    set.delete(trimmed);
+
+  for (const name of materiaNomes) {
+    const trimmed = (name || "").trim().toLowerCase();
+    if (!trimmed) continue;
+    if (paused) {
+      set.add(trimmed);
+    } else {
+      set.delete(trimmed);
+    }
   }
+
   const updated = Array.from(set);
 
   if (typeof window !== "undefined") {
@@ -890,28 +916,28 @@ export async function setDeckPaused(
     } catch {}
   }
 
-  // Sincroniza em segundo plano no perfil Supabase
-  void (async () => {
-    try {
-      const auth = await getAuthedClient();
-      if (!auth) return;
-      const perfil = await ensurePerfil();
-      const modulos = perfil?.modulos_ativos ?? { revisao: true };
-      await auth.supabase
-        .from("perfis")
-        .update({
-          modulos_ativos: {
-            ...modulos,
-            decks_pausados: updated,
-          },
-        })
-        .eq("user_id", auth.userId);
-    } catch (err) {
-      console.warn("[revisao] sync paused decks supabase:", err);
+  // Sincroniza em segundo plano no perfil Supabase com debounce para evitar race condition
+  pendingDecksToSync = updated;
+  if (syncPausedDecksTimer) {
+    clearTimeout(syncPausedDecksTimer);
+  }
+  syncPausedDecksTimer = setTimeout(() => {
+    if (pendingDecksToSync) {
+      const payload = pendingDecksToSync;
+      pendingDecksToSync = null;
+      void syncPausedDecksToCloud(payload);
     }
-  })();
+  }, 350);
 
   return updated;
+}
+
+/** Pausa ou retoma as revisões diárias de um deck e sincroniza localmente e na nuvem */
+export async function setDeckPaused(
+  materiaNome: string,
+  paused: boolean,
+): Promise<string[]> {
+  return setDecksPaused([materiaNome], paused);
 }
 
 /* ------------------------------------------------------------------ */

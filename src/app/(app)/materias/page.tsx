@@ -29,6 +29,7 @@ import {
   getPausedDeckNames,
   isDeckPaused,
   setDeckPaused,
+  setDecksPaused,
 } from "@/lib/revisao/revisao-store";
 import { analyzeCycleHealth } from "@/lib/cycle-health";
 import {
@@ -1150,7 +1151,15 @@ export default function MateriasPage() {
           const rot = normalizeRotation(s.rotation);
           const currentRotItem = rot ? rot.items[rot.index] ?? rot.items[0] : null;
           const customStudyDays = normalizeStudyDays(s.study_days);
-          const isFcPaused = isDeckPaused(s.name, pausedDecks);
+          const hasRotItems = Boolean(
+            rot && Array.isArray(rot.items) && rot.items.length > 0,
+          );
+          const isFcPaused =
+            isDeckPaused(s.name, pausedDecks) ||
+            Boolean(
+              hasRotItems &&
+                rot?.items.some((it) => it.name && isDeckPaused(it.name, pausedDecks)),
+            );
 
           return (
             <li
@@ -1775,13 +1784,13 @@ export default function MateriasPage() {
                             }`}
                             onClick={() => {
                               const next = !isFcPaused;
-                              void setDeckPaused(s.name, next);
-                              const rot = normalizeRotation(s.rotation);
-                              if (rot && Array.isArray(rot.items)) {
+                              const names = [s.name];
+                              if (hasRotItems && rot?.items) {
                                 rot.items.forEach((it) => {
-                                  if (it.name) void setDeckPaused(it.name, next);
+                                  if (it.name) names.push(it.name);
                                 });
                               }
+                              void setDecksPaused(names, next);
                             }}
                             title={
                               isFcPaused
@@ -1823,7 +1832,7 @@ export default function MateriasPage() {
                     )}
                     {isFcPaused && (
                       <p className="text-[11px] text-slate-600 dark:text-slate-400 pt-1 border-t border-[var(--line)]/40">
-                        ⏸️ Revisões de flashcards de <strong>{s.name}</strong> pausadas (não aparecem no Deck Global do Fixar).
+                        ⏸️ Revisões de flashcards de <strong>{s.name}</strong>{hasRotItems ? " (e disciplinas do rodízio)" : ""} pausadas (não aparecem no Deck Global do Fixar).
                       </p>
                     )}
                   </div>
