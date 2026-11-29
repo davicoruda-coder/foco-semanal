@@ -4,6 +4,7 @@ import { useEffect, useMemo, useState } from "react";
 import {
   AlertTriangle,
   BarChart3,
+  CheckCircle2,
   ChevronDown,
   ChevronUp,
   ChevronsUpDown,
@@ -873,6 +874,13 @@ export default function MateriasPage() {
     return typeof window !== "undefined" ? getPausedDeckNames() : [];
   });
   const [architectModalOpen, setArchitectModalOpen] = useState(false);
+  const [architectAppliedNotice, setArchitectAppliedNotice] = useState<string | null>(null);
+
+  useEffect(() => {
+    if (!architectAppliedNotice) return;
+    const timer = window.setTimeout(() => setArchitectAppliedNotice(null), 8000);
+    return () => window.clearTimeout(timer);
+  }, [architectAppliedNotice]);
 
   const cycleHealth = useMemo(
     () => analyzeCycleHealth(data.subjects ?? []),
@@ -1037,7 +1045,7 @@ export default function MateriasPage() {
         <div className="flex flex-col gap-2.5 sm:flex-row sm:items-center">
           <input
             className="input flex-1"
-            placeholder="Nova matéria (ex: Português, RLM...)"
+            placeholder="Nova matéria ou frente de estudo..."
             value={name}
             onChange={(e) => setName(e.target.value)}
           />
@@ -1847,7 +1855,38 @@ export default function MateriasPage() {
         <CycleArchitectModal
           isOpen={architectModalOpen}
           onClose={() => setArchitectModalOpen(false)}
+          onApplied={(summary) => {
+            setArchitectAppliedNotice(
+              `${summary.count} ${summary.count === 1 ? "matéria calibrada" : "matérias calibradas"} · ${summary.totalSlots} blocos (${summary.formattedDuration})`,
+            );
+          }}
         />
+      )}
+
+      {architectAppliedNotice && (
+        <div
+          role="status"
+          aria-live="polite"
+          className="fixed bottom-5 right-4 left-4 sm:left-auto sm:max-w-md z-50 flex items-start gap-3 rounded-2xl border border-emerald-500/40 bg-emerald-600 text-white px-4 py-3 shadow-xl animate-in fade-in slide-in-from-bottom-3 duration-200"
+        >
+          <CheckCircle2 size={20} strokeWidth={2.2} className="shrink-0 mt-0.5 text-emerald-100" />
+          <div className="min-w-0 flex-1">
+            <p className="text-sm font-bold leading-snug">
+              Ciclo aplicado com sucesso!
+            </p>
+            <p className="text-xs text-emerald-50/90 mt-0.5">
+              {architectAppliedNotice}
+            </p>
+          </div>
+          <button
+            type="button"
+            onClick={() => setArchitectAppliedNotice(null)}
+            aria-label="Fechar aviso"
+            className="rounded-lg p-1 text-emerald-100 hover:bg-emerald-700/60 transition cursor-pointer shrink-0"
+          >
+            <X size={15} />
+          </button>
+        </div>
       )}
     </div>
   );

@@ -79,9 +79,15 @@ const PRESET_SCHEDULES = [
 export function CycleArchitectModal({
   isOpen,
   onClose,
+  onApplied,
 }: {
   isOpen: boolean;
   onClose: () => void;
+  onApplied?: (summary: {
+    count: number;
+    totalSlots: number;
+    formattedDuration: string;
+  }) => void;
 }) {
   const { data, setData } = useApp();
   const { settings: flowSettings, saveSettings: saveFlowSettings } = useStudyFlow();
@@ -342,6 +348,11 @@ export function CycleArchitectModal({
       });
     }
 
+    onApplied?.({
+      count: subjectsToApply.length,
+      totalSlots: livePreviewStats.totalSlots,
+      formattedDuration: livePreviewStats.formattedDuration,
+    });
     onClose();
   }
 
