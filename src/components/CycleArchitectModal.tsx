@@ -97,6 +97,12 @@ export function CycleArchitectModal({
   const [result, setResult] = useState<CycleArchitectResponsePayload | null>(null);
   const [editedSubjects, setEditedSubjects] = useState<ArchitectSubjectRecommendation[]>([]);
 
+  // 5. Horas semanais (unconditionally declared at top level)
+  const totalWeeklyHours = useMemo(() => {
+    const mins = dailyBudgets.reduce((a, b) => a + b, 0);
+    return (mins / 60).toFixed(1);
+  }, [dailyBudgets]);
+
   if (!isOpen) return null;
 
   function updateDailyBudget(dayIdx: number, deltaMinutes: number) {
@@ -261,10 +267,6 @@ export function CycleArchitectModal({
     });
   }
 
-  const totalWeeklyHours = useMemo(() => {
-    const mins = dailyBudgets.reduce((a, b) => a + b, 0);
-    return (mins / 60).toFixed(1);
-  }, [dailyBudgets]);
 
   return (
     <div className="fixed inset-0 z-50 flex items-center justify-center p-3 sm:p-4 bg-black/65 backdrop-blur-xs animate-in fade-in duration-200">

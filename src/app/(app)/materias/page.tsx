@@ -1843,10 +1843,12 @@ export default function MateriasPage() {
         })}
       </ul>
 
-      <CycleArchitectModal
-        isOpen={architectModalOpen}
-        onClose={() => setArchitectModalOpen(false)}
-      />
+      {architectModalOpen && (
+        <CycleArchitectModal
+          isOpen={architectModalOpen}
+          onClose={() => setArchitectModalOpen(false)}
+        />
+      )}
     </div>
   );
 }
