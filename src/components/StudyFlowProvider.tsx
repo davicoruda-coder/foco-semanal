@@ -387,7 +387,6 @@ export function StudyFlowProvider({ children }: { children: ReactNode }) {
       updateSettings({
         focus_minutes: saved.targetMinutes,
         break_long_minutes: saved.restMinutes,
-        max_continuous_minutes: saved.maxContinuousMinutes,
       });
     },
     [updateSettings],

@@ -1018,6 +1018,32 @@ export default function MateriasPage() {
         </div>
       </div>
 
+      {architectAppliedNotice && (
+        <div
+          role="status"
+          aria-live="polite"
+          className="mt-4 flex items-start gap-3 rounded-[var(--radius)] border border-emerald-500/35 bg-emerald-500/12 px-4 py-3 text-emerald-950 dark:text-emerald-100 shadow-2xs"
+        >
+          <CheckCircle2 size={18} strokeWidth={2.2} className="shrink-0 mt-0.5 text-emerald-600 dark:text-emerald-400" />
+          <div className="min-w-0 flex-1">
+            <p className="text-sm font-bold leading-snug">
+              Ciclo aplicado e salvo com sucesso!
+            </p>
+            <p className="text-xs opacity-80 mt-0.5">
+              {architectAppliedNotice}
+            </p>
+          </div>
+          <button
+            type="button"
+            onClick={() => setArchitectAppliedNotice(null)}
+            aria-label="Fechar aviso"
+            className="rounded-lg p-1 opacity-70 hover:opacity-100 hover:bg-emerald-500/15 transition cursor-pointer shrink-0"
+          >
+            <X size={15} />
+          </button>
+        </div>
+      )}
+
       {/* Formulário de Adição */}
       <form
         className="surface mt-6 flex flex-col gap-3 p-4 transition-all"
@@ -1861,32 +1887,6 @@ export default function MateriasPage() {
             );
           }}
         />
-      )}
-
-      {architectAppliedNotice && (
-        <div
-          role="status"
-          aria-live="polite"
-          className="fixed bottom-5 right-4 left-4 sm:left-auto sm:max-w-md z-50 flex items-start gap-3 rounded-2xl border border-emerald-500/40 bg-emerald-600 text-white px-4 py-3 shadow-xl animate-in fade-in slide-in-from-bottom-3 duration-200"
-        >
-          <CheckCircle2 size={20} strokeWidth={2.2} className="shrink-0 mt-0.5 text-emerald-100" />
-          <div className="min-w-0 flex-1">
-            <p className="text-sm font-bold leading-snug">
-              Ciclo aplicado com sucesso!
-            </p>
-            <p className="text-xs text-emerald-50/90 mt-0.5">
-              {architectAppliedNotice}
-            </p>
-          </div>
-          <button
-            type="button"
-            onClick={() => setArchitectAppliedNotice(null)}
-            aria-label="Fechar aviso"
-            className="rounded-lg p-1 text-emerald-100 hover:bg-emerald-700/60 transition cursor-pointer shrink-0"
-          >
-            <X size={15} />
-          </button>
-        </div>
       )}
     </div>
   );

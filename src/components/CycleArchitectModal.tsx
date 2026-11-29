@@ -89,11 +89,18 @@ export function CycleArchitectModal({
     formattedDuration: string;
   }) => void;
 }) {
-  const { data, setData } = useApp();
+  const { data, setData, flushCloudSave } = useApp();
   const { settings: flowSettings, saveSettings: saveFlowSettings } = useStudyFlow();
 
   const [step, setStep] = useState<Step>("availability");
   const [loading, setLoading] = useState(false);
+  const [applying, setApplying] = useState(false);
+  const [appliedSuccess, setAppliedSuccess] = useState<{
+    count: number;
+    totalSlots: number;
+    formattedDuration: string;
+    cloudSaved: boolean;
+  } | null>(null);
   const [error, setError] = useState<string | null>(null);
 
   // 1. Orçamento diário (em minutos)
@@ -268,8 +275,10 @@ export function CycleArchitectModal({
     }
   }
 
-  function handleApplyCycle() {
-    if (!result || editedSubjects.length === 0) return;
+  async function handleApplyCycle() {
+    if (!result || editedSubjects.length === 0 || applying) return;
+    setApplying(true);
+    setError(null);
 
     const subjectsToApply = interleaveOrder
       ? orderSubjectsByCognitiveInterleaving(editedSubjects)
@@ -348,12 +357,16 @@ export function CycleArchitectModal({
       });
     }
 
-    onApplied?.({
+    const cloudSaved = await flushCloudSave();
+    setApplying(false);
+
+    const summary = {
       count: subjectsToApply.length,
       totalSlots: livePreviewStats.totalSlots,
       formattedDuration: livePreviewStats.formattedDuration,
-    });
-    onClose();
+    };
+    setAppliedSuccess({ ...summary, cloudSaved });
+    onApplied?.(summary);
   }
 
   function updateEditedSubjectWeight(index: number, delta: number) {
@@ -400,11 +413,17 @@ export function CycleArchitectModal({
                 </span>
               </h2>
               <p className="text-xs text-[color-mix(in_srgb,var(--ink)_60%,transparent)]">
-                {step === "availability" && "Passo 1/4: Horas reais disponíveis na semana"}
-                {step === "subjects" && "Passo 2/4: Catálogo de disciplinas"}
-                {step === "assessment" && "Passo 3/4: Dificuldade e natureza das matérias"}
-                {step === "phase" && "Passo 4/4: Momento de preparação e cálculo"}
-                {step === "preview" && "Revisão Interativa: Ajuste o ciclo antes de salvar"}
+                {appliedSuccess
+                  ? "Concluído: Ciclo atualizado e sincronizado"
+                  : step === "availability"
+                    ? "Passo 1/4: Horas reais disponíveis na semana"
+                    : step === "subjects"
+                      ? "Passo 2/4: Catálogo de matérias"
+                      : step === "assessment"
+                        ? "Passo 3/4: Dificuldade e natureza das matérias"
+                        : step === "phase"
+                          ? "Passo 4/4: Momento de preparação e cálculo"
+                          : "Revisão Interativa: Ajuste o ciclo antes de salvar"}
               </p>
             </div>
           </div>
@@ -710,7 +729,30 @@ export function CycleArchitectModal({
           )}
 
           {/* PASSO 5: PRÉVIA INTERATIVA (FLEXIBLE OVERRIDES) */}
-          {step === "preview" && result && (
+          {/* TELA DE SUCESSO AO APLICAR */}
+          {appliedSuccess ? (
+            <div className="py-8 px-4 flex flex-col items-center text-center space-y-3">
+              <div className="grid size-14 place-items-center rounded-2xl bg-emerald-500/15 text-emerald-600 dark:text-emerald-400 border border-emerald-500/30 shadow-xs">
+                <CheckCircle2 size={30} strokeWidth={2.2} />
+              </div>
+              <div className="space-y-1">
+                <h3 className="font-display text-lg font-bold text-[var(--ink)]">
+                  Ciclo aplicado e salvo com sucesso!
+                </h3>
+                <p className="text-xs sm:text-sm text-[color-mix(in_srgb,var(--ink)_70%,transparent)]">
+                  {appliedSuccess.count}{" "}
+                  {appliedSuccess.count === 1 ? "matéria calibrada" : "matérias calibradas"} ·{" "}
+                  {appliedSuccess.totalSlots} blocos ({appliedSuccess.formattedDuration})
+                </p>
+              </div>
+              {!appliedSuccess.cloudSaved && (
+                <p className="text-xs text-amber-600 dark:text-amber-400 max-w-sm">
+                  Salvo neste dispositivo. A sincronização com a nuvem continuará em segundo plano.
+                </p>
+              )}
+            </div>
+          ) : (
+            step === "preview" && result && (
             <div className="space-y-4">
               {/* Card Resumo da Estratégia */}
               <div className="p-4 rounded-xl border border-[color-mix(in_srgb,var(--signal)_35%,var(--line))] bg-[color-mix(in_srgb,var(--signal)_5%,var(--surface))] space-y-2.5">
@@ -928,12 +970,23 @@ export function CycleArchitectModal({
                 </p>
               </div>
             </div>
+            )
           )}
         </div>
 
         {/* Footer Navigation */}
         <div className="flex items-center justify-between px-5 py-3.5 border-t border-[var(--line)] bg-[var(--surface)]">
-          {step !== "availability" && step !== "preview" ? (
+          {appliedSuccess ? (
+            <button
+              type="button"
+              onClick={onClose}
+              className="btn btn-primary w-full text-xs sm:text-sm flex items-center justify-center gap-1.5 font-bold cursor-pointer"
+            >
+              <CheckCircle2 size={16} /> Concluir e ver matérias
+            </button>
+          ) : (
+            <>
+              {step !== "availability" && step !== "preview" ? (
             <button
               type="button"
               onClick={() => {
@@ -1018,11 +1071,23 @@ export function CycleArchitectModal({
           {step === "preview" && (
             <button
               type="button"
-              onClick={handleApplyCycle}
-              className="btn btn-primary text-xs sm:text-sm flex items-center gap-1.5 font-bold shadow-md shadow-emerald-500/15"
+              disabled={applying}
+              onClick={() => void handleApplyCycle()}
+              className="btn btn-primary text-xs sm:text-sm flex items-center gap-1.5 font-bold shadow-md shadow-emerald-500/15 disabled:opacity-60 cursor-pointer"
             >
-              <CheckCircle2 size={16} /> Aplicar Ciclo Recomendado
+              {applying ? (
+                <>
+                  <RotateCw size={15} className="animate-spin" />
+                  Salvando ciclo...
+                </>
+              ) : (
+                <>
+                  <CheckCircle2 size={16} /> Aplicar Ciclo Recomendado
+                </>
+              )}
             </button>
+          )}
+            </>
           )}
         </div>
       </div>

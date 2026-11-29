@@ -132,6 +132,8 @@ type AppContextValue = {
   importBackup: (json: string) => { ok: true } | { ok: false; error: string };
   /** Zera dados na nuvem (e neste aparelho). Só com sessão cloud. */
   resetCloudData: () => Promise<{ ok: true } | { ok: false; error: string }>;
+  /** Força salvamento imediato na nuvem sem aguardar o debounce. */
+  flushCloudSave: () => Promise<boolean>;
   /** Estado da sincronização com a nuvem (para aviso na UI). */
   cloudSync: {
     status: "idle" | "saving" | "error" | "offline";
@@ -468,6 +470,23 @@ export function AppProvider({ children }: { children: ReactNode }) {
     saveTimer.current = window.setTimeout(() => {
       void flushCloudSaveRef.current();
     }, 600);
+  }, []);
+
+  const flushCloudSave = useCallback(async () => {
+    if (!cloudRef.current || !userIdRef.current) return true;
+    // Aguarda micro-frame para garantir que atualizações de setDataState já preencheram pendingSaveRef
+    await new Promise((r) => window.setTimeout(r, 40));
+    if (saveTimer.current) {
+      window.clearTimeout(saveTimer.current);
+      saveTimer.current = null;
+    }
+    let waits = 0;
+    while (saveInFlightRef.current && waits < 40) {
+      await new Promise((r) => window.setTimeout(r, 50));
+      waits++;
+    }
+    await flushCloudSaveRef.current();
+    return !pendingSaveRef.current;
   }, []);
 
   const softDelete = useCallback(
@@ -1272,6 +1291,7 @@ export function AppProvider({ children }: { children: ReactNode }) {
       exportBackup,
       importBackup,
       resetCloudData,
+      flushCloudSave,
       cloudSync,
       updateUserAvatar,
     }),
@@ -1290,6 +1310,7 @@ export function AppProvider({ children }: { children: ReactNode }) {
       exportBackup,
       importBackup,
       resetCloudData,
+      flushCloudSave,
       cloudSync,
     ],
   );

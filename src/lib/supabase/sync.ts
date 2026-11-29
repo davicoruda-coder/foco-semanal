@@ -433,11 +433,40 @@ export async function saveCloudData(
     console.warn("[foco] falha ao salvar tema na nuvem:", themeError.message);
   }
 
-  const { error: settingsError } = await supabase.from("session_settings").upsert({
+  let settingsPayload: Record<string, unknown> = {
     user_id: userId,
-    ...data.session_settings,
-  });
-  assertOk("session_settings upsert", settingsError);
+    focus_minutes: data.session_settings.focus_minutes,
+    break_short_minutes: data.session_settings.break_short_minutes,
+    break_long_minutes: data.session_settings.break_long_minutes,
+    sidebar_timer_name: data.session_settings.sidebar_timer_name,
+    sidebar_timer_minutes: data.session_settings.sidebar_timer_minutes,
+  };
+  const droppedSettingsCols = new Set<string>();
+  for (let attempt = 0; attempt < 4; attempt++) {
+    const { error: settingsError } = await supabase
+      .from("session_settings")
+      .upsert(settingsPayload);
+    if (!settingsError) break;
+
+    const isMissingColError =
+      settingsError.code === "PGRST204" ||
+      settingsError.code === "42703" ||
+      settingsError.message?.includes("schema cache") ||
+      settingsError.message?.includes("column");
+
+    if (isMissingColError) {
+      const missingCol = extractMissingColumn(settingsError.message);
+      if (missingCol && !droppedSettingsCols.has(missingCol) && missingCol in settingsPayload) {
+        droppedSettingsCols.add(missingCol);
+        const copy = { ...settingsPayload };
+        delete copy[missingCol];
+        settingsPayload = copy;
+        continue;
+      }
+    }
+    assertOk("session_settings upsert", settingsError);
+    break;
+  }
 
   // Bloqueio: estado vazio nunca sobrescreve nuvem cheia (exceto wipe explícito).
   if (!allowEmptyWipe && isCloudDataEmpty(data)) {
