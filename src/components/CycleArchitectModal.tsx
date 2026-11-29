@@ -20,6 +20,7 @@ import {
   Layers,
 } from "lucide-react";
 import { useApp } from "@/components/AppProvider";
+import { analyzeCycleHealth } from "@/lib/cycle-health";
 import { DAYS, type Subject } from "@/lib/types";
 import { newId } from "@/lib/demo-store";
 import type {
@@ -33,6 +34,29 @@ import type {
 } from "@/lib/cycle-architect-types";
 
 type Step = "availability" | "subjects" | "assessment" | "phase" | "preview";
+
+function inferSubjectNature(s: Subject): SubjectNature {
+  if (s.study_minutes && s.study_minutes >= 45) return "practical";
+  const name = (s.name || "").toLowerCase();
+  if (
+    /\b(python|javascript|typescript|java|c\+\+|c#|rust|golang|php|ruby|sql|html|css|react|next|node|git|linux|docker|kubernetes|hacking|pentest|ctf|lab|labs)\b/.test(
+      name,
+    ) ||
+    /(projeto|projetos|c[oó]digo|programa[çc][aã]o|desenvolvimento|simulado|exerc[ií]cio|pr[aá]tica)/.test(
+      name,
+    )
+  ) {
+    return "practical";
+  }
+  if (
+    /(rlm|racioc[ií]nio|matem[aá]tica|estat[ií]stica|f[ií]sica|qu[ií]mica|algoritmo|estrutura de dados|banco de dados|redes|seguran[çc]a|ingl[eê]s|espanhol)/.test(
+      name,
+    )
+  ) {
+    return "mixed";
+  }
+  return "conceptual";
+}
 
 const PRESET_SCHEDULES = [
   {
@@ -75,8 +99,8 @@ export function CycleArchitectModal({
         id: s.id,
         name: s.name,
         difficulty: 3,
-        exam_weight: s.weight && s.weight >= 2 ? s.weight + 1 : 3,
-        nature: (s.study_minutes && s.study_minutes >= 45 ? "practical" : "conceptual") as SubjectNature,
+        exam_weight: s.weight && s.weight >= 2 ? Math.min(5, s.weight + 1) : 3,
+        nature: inferSubjectNature(s),
         study_days: s.study_days ?? null,
       }));
     }
@@ -95,13 +119,52 @@ export function CycleArchitectModal({
 
   // 4. Resultado da IA / Heurística
   const [result, setResult] = useState<CycleArchitectResponsePayload | null>(null);
+  const [resultSource, setResultSource] = useState<string | null>(null);
+  const [resultNotice, setResultNotice] = useState<string | null>(null);
   const [editedSubjects, setEditedSubjects] = useState<ArchitectSubjectRecommendation[]>([]);
 
-  // 5. Horas semanais (unconditionally declared at top level)
+  // 5. Horas semanais e métricas ao vivo (unconditionally declared at top level)
   const totalWeeklyHours = useMemo(() => {
     const mins = dailyBudgets.reduce((a, b) => a + b, 0);
     return (mins / 60).toFixed(1);
   }, [dailyBudgets]);
+
+  const livePreviewStats = useMemo(() => {
+    const totalCycleMinutes = editedSubjects.reduce(
+      (acc, s) => acc + s.weight * s.study_minutes,
+      0,
+    );
+    const totalSlots = editedSubjects.reduce((acc, s) => acc + s.weight, 0);
+    const averageBlockMinutes =
+      totalSlots > 0 ? Math.round(totalCycleMinutes / totalSlots) : 30;
+    const weeklyMinutes = dailyBudgets.reduce((a, b) => a + b, 0);
+    const weeklyRounds =
+      totalCycleMinutes > 0 && weeklyMinutes > 0
+        ? Math.max(0.5, Number((weeklyMinutes / totalCycleMinutes).toFixed(1)))
+        : result?.strategy_summary.estimated_weekly_rounds ?? 1.5;
+
+    const health = analyzeCycleHealth(
+      editedSubjects.map((s) => ({
+        id: s.id || s.name,
+        name: s.name,
+        weight: s.weight,
+        active: true,
+        is_free: false,
+      })),
+    );
+
+    const hours = Math.floor(totalCycleMinutes / 60);
+    const mins = totalCycleMinutes % 60;
+
+    return {
+      totalCycleMinutes,
+      totalSlots,
+      averageBlockMinutes,
+      weeklyRounds,
+      health,
+      formattedDuration: `${hours}h ${mins}m`,
+    };
+  }, [editedSubjects, dailyBudgets, result]);
 
   if (!isOpen) return null;
 
@@ -181,6 +244,8 @@ export function CycleArchitectModal({
 
       const architectData: CycleArchitectResponsePayload = json.architectResult;
       setResult(architectData);
+      setResultSource(typeof json.source === "string" ? json.source : null);
+      setResultNotice(typeof json.notice === "string" ? json.notice : null);
       setEditedSubjects([...architectData.subjects]);
       setStep("preview");
     } catch (err: any) {
@@ -607,47 +672,71 @@ export function CycleArchitectModal({
                   <span className="font-bold text-xs sm:text-sm text-[var(--signal)] flex items-center gap-1.5">
                     <Sparkles size={14} /> {result.strategy_summary.strategy_name}
                   </span>
-                  <span className="text-[11px] font-semibold text-[color-mix(in_srgb,var(--ink)_75%,transparent)] font-mono-num">
-                    ~{result.strategy_summary.estimated_weekly_rounds} voltas/semana
-                  </span>
+                  <div className="flex items-center gap-2">
+                    {resultSource && (
+                      <span className="text-[10px] font-semibold px-2 py-0.5 rounded-full bg-[var(--mist)] text-[color-mix(in_srgb,var(--ink)_70%,transparent)]">
+                        {resultSource === "ai" ? "IA + Ciência" : "Motor Científico"}
+                      </span>
+                    )}
+                    <span className="text-[11px] font-semibold text-[color-mix(in_srgb,var(--ink)_75%,transparent)] font-mono-num">
+                      ~{livePreviewStats.weeklyRounds} voltas/semana
+                    </span>
+                  </div>
                 </div>
+                {resultNotice && (
+                  <p className="text-[11px] text-[color-mix(in_srgb,var(--ink)_60%,transparent)]">
+                    {resultNotice}
+                  </p>
+                )}
                 <div className="grid grid-cols-2 sm:grid-cols-4 gap-2 pt-1 text-center font-mono-num">
                   <div className="p-2 rounded-lg bg-[var(--surface)] border border-[var(--line)] text-xs">
                     <div className="text-[10px] text-[color-mix(in_srgb,var(--ink)_55%,transparent)] uppercase font-sans">
                       Tempo da Volta
                     </div>
                     <div className="font-bold text-[var(--ink)]">
-                      {Math.round(result.strategy_summary.total_cycle_minutes / 60)}h {result.strategy_summary.total_cycle_minutes % 60}m
+                      {livePreviewStats.formattedDuration}
                     </div>
                   </div>
                   <div className="p-2 rounded-lg bg-[var(--surface)] border border-[var(--line)] text-xs">
                     <div className="text-[10px] text-[color-mix(in_srgb,var(--ink)_55%,transparent)] uppercase font-sans">
                       Média / Bloco
                     </div>
-                    <div className="font-bold text-[var(--ink)]">{result.strategy_summary.average_block_minutes} min</div>
+                    <div className="font-bold text-[var(--ink)]">
+                      {livePreviewStats.averageBlockMinutes} min
+                    </div>
                   </div>
                   <div className="p-2 rounded-lg bg-[var(--surface)] border border-[var(--line)] text-xs">
                     <div className="text-[10px] text-[color-mix(in_srgb,var(--ink)_55%,transparent)] uppercase font-sans">
                       Slots no Ciclo
                     </div>
                     <div className="font-bold text-[var(--ink)]">
-                      {editedSubjects.reduce((acc, s) => acc + s.weight, 0)} blocos
+                      {livePreviewStats.totalSlots} blocos
                     </div>
                   </div>
                   <div className="p-2 rounded-lg bg-[var(--surface)] border border-[var(--line)] text-xs">
                     <div className="text-[10px] text-[color-mix(in_srgb,var(--ink)_55%,transparent)] uppercase font-sans">
                       Saúde do Ciclo
                     </div>
-                    <div className="font-bold text-emerald-600 dark:text-emerald-400">100% Equilibrado</div>
+                    <div
+                      className={`font-bold ${
+                        livePreviewStats.health.isHealthy
+                          ? "text-emerald-600 dark:text-emerald-400"
+                          : "text-amber-600 dark:text-amber-400"
+                      }`}
+                    >
+                      {livePreviewStats.health.isHealthy
+                        ? "100% Equilibrado"
+                        : `${livePreviewStats.health.metrics.maxSharePercent}% max`}
+                    </div>
                   </div>
                 </div>
               </div>
 
               {/* Alerta Preventivo se houver */}
-              {result.pedagogical_guidance.caution_warning && (
+              {(livePreviewStats.health.message || result.pedagogical_guidance.caution_warning) && (
                 <div className="flex items-start gap-2.5 p-3 rounded-xl border border-amber-500/30 bg-amber-500/10 text-xs text-amber-800 dark:text-amber-200">
                   <AlertTriangle size={15} className="shrink-0 mt-0.5 text-amber-500" />
-                  <p>{result.pedagogical_guidance.caution_warning}</p>
+                  <p>{livePreviewStats.health.message || result.pedagogical_guidance.caution_warning}</p>
                 </div>
               )}
 

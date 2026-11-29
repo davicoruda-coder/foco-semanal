@@ -37,21 +37,21 @@ export function calculateHeuristicCycleArchitecture(
   const avgDailyMinutes = totalWeeklyMinutes > 0 ? totalWeeklyMinutes / activeDaysCount : 120;
 
   // 2. Determinação de Pesos Brutos
-  // Pontuação combinada = Dificuldade * 1.2 + Peso no Edital * 1.5
-  // Faixas:
-  // <= 6: Peso 1
-  // 7 a 9: Peso 2
-  // 10 a 11: Peso 3
-  // >= 12: Peso 4
+  // Pontuação combinada = Dificuldade * 1.2 + Prioridade na Meta * 1.5
+  // Faixas calibradas para evitar inflação de pesos:
+  // < 8.4  -> Peso 1 (ex: média 3/3 = 8.1)
+  // >= 8.4 -> Peso 2 (ex: 3/4 = 9.6 ou 4/3 = 9.3)
+  // >= 10.2 -> Peso 3 (ex: 4/4 = 10.8 ou 3/5 = 11.1)
+  // >= 12.2 -> Peso 4 (ex: 4/5 = 12.3 ou 5/5 = 13.5)
   const rawRecommendations: ArchitectSubjectRecommendation[] = subjectsInput.map((s) => {
     const diff = Math.min(5, Math.max(1, s.difficulty || 3));
     const exam = Math.min(5, Math.max(1, s.exam_weight || 3));
     const score = diff * 1.2 + exam * 1.5;
 
     let weight = 1;
-    if (score >= 12) weight = 4;
-    else if (score >= 9.5) weight = 3;
-    else if (score >= 7) weight = 2;
+    if (score >= 12.2) weight = 4;
+    else if (score >= 10.2) weight = 3;
+    else if (score >= 8.4) weight = 2;
     else weight = 1;
 
     // Duração do bloco baseada na natureza e na fase
@@ -69,8 +69,6 @@ export function calculateHeuristicCycleArchitecture(
       minutes = Math.max(20, Math.min(minutes, 30));
     }
 
-    const reason = buildPedagogicalReason(s, weight, minutes);
-
     return {
       id: s.id,
       name: s.name.trim(),
@@ -79,12 +77,25 @@ export function calculateHeuristicCycleArchitecture(
       nature: s.nature,
       allowed_days: s.study_days ?? null,
       priority_shift: "livre",
-      pedagogical_reason: reason,
+      pedagogical_reason: "",
     };
   });
 
-  // 3. Normalização Matemática Estrita (Pigeonhole Constraint)
-  const normalizedSubjects = enforcePigeonholeBalance(rawRecommendations);
+  // 3. Normalização Proporcional + Restrição Pigeonhole (Anti-adjacência)
+  const compactWeights = normalizeCycleWeights(rawRecommendations);
+  const normalizedSubjects = enforcePigeonholeBalance(compactWeights).map((rec, idx) => ({
+    ...rec,
+    pedagogical_reason: buildPedagogicalReason(
+      subjectsInput[idx] ?? {
+        name: rec.name,
+        difficulty: 3,
+        exam_weight: 3,
+        nature: rec.nature,
+      },
+      rec.weight,
+      rec.study_minutes,
+    ),
+  }));
 
   // 4. Verificação de Saúde do Ciclo com utilitário oficial
   const healthCheck = analyzeCycleHealth(
@@ -148,6 +159,52 @@ export function calculateHeuristicCycleArchitecture(
   };
 }
 
+function gcd(a: number, b: number): number {
+  let x = Math.abs(a);
+  let y = Math.abs(b);
+  while (y !== 0) {
+    const t = y;
+    y = x % y;
+    x = t;
+  }
+  return x || 1;
+}
+
+/**
+ * Reduz inflação de pesos mantendo prioridades relativas:
+ * 1. Divide pelo MDC (GCD) quando possível para preservar proporções exatas.
+ * 2. Se todos os pesos forem >= 2 e o ciclo passar de 12 slots, desloca a escala para iniciar em 1x.
+ */
+function normalizeCycleWeights(
+  subjects: ArchitectSubjectRecommendation[],
+): ArchitectSubjectRecommendation[] {
+  if (subjects.length <= 1) {
+    return subjects.map((s) => ({ ...s, weight: 1 }));
+  }
+
+  const list = subjects.map((s) => ({ ...s }));
+  const commonDivisor = list
+    .map((s) => Math.max(1, s.weight))
+    .reduce((acc, w) => gcd(acc, w));
+
+  if (commonDivisor > 1) {
+    for (const s of list) {
+      s.weight = Math.max(1, Math.round(s.weight / commonDivisor));
+    }
+  }
+
+  const minWeight = Math.min(...list.map((s) => s.weight));
+  const totalSlots = list.reduce((acc, s) => acc + s.weight, 0);
+  if (minWeight >= 2 && totalSlots > 12) {
+    const shift = minWeight - 1;
+    for (const s of list) {
+      s.weight = Math.max(1, s.weight - shift);
+    }
+  }
+
+  return list;
+}
+
 /**
  * Garante que nenhuma matéria tenha w_max > ceil(W / 2) em ciclos com 2+ matérias.
  */
@@ -185,9 +242,9 @@ function buildPedagogicalReason(
   minutes: number,
 ): string {
   const diff = s.difficulty >= 4 ? "alta dificuldade" : s.difficulty <= 2 ? "boa familiaridade" : "dificuldade moderada";
-  const relevance = s.exam_weight >= 4 ? "alta relevância no edital" : "relevância complementar";
+  const relevance = s.exam_weight >= 4 ? "alta prioridade na meta" : "prioridade complementar";
 
-  let natureDesc = "bloco equilibrado";
+  let natureDesc = `bloco misto de ${minutes}m equilibrando teoria e prática`;
   if (s.nature === "conceptual") {
     natureDesc = `bloco curto de ${minutes}m para proteger a memória de trabalho`;
   } else if (s.nature === "practical") {
@@ -202,16 +259,24 @@ function buildIntensiveTriggers(
   phase: string,
 ): IntensiveTriggerRecommendation[] {
   const triggers: IntensiveTriggerRecommendation[] = [];
+  const prioritized = [...subjects].sort((a, b) => b.weight - a.weight);
 
-  for (const s of subjects) {
-    if (s.weight >= 3 || s.nature === "practical") {
+  for (const s of prioritized) {
+    if (s.weight >= 2 || s.nature === "practical") {
+      const condition =
+        s.nature === "practical"
+          ? "Acionar para sessões contínuas de código, projeto ou simulado sem fragmentar o ciclo regular."
+          : s.nature === "mixed"
+            ? "Acionar ao travar na transição entre teoria e exercícios ou antes de avaliações."
+            : phase === "reta_final_revisao"
+              ? "Acionar para revisão concentrada ao notar baixa retenção nos flashcards."
+              : "Acionar ao notar baixa retenção nas revisões ou travar em tópico conceitual denso.";
+
       triggers.push({
         subject_name: s.name,
-        condition:
-          s.nature === "practical"
-            ? "Acionar para sessões de simulado extenso ou projeto sem fragmentar o ciclo regular."
-            : "Acionar caso erre mais de 35% dos flashcards ou trave em tópico com alta densidade teórica.",
-        recommended_sprint_minutes: s.nature === "practical" ? 60 : 40,
+        condition,
+        recommended_sprint_minutes:
+          s.nature === "practical" ? 60 : s.nature === "mixed" ? 45 : 40,
       });
     }
   }
