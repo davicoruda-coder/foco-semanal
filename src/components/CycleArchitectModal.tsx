@@ -21,7 +21,12 @@ import {
 } from "lucide-react";
 import { useApp } from "@/components/AppProvider";
 import { useStudyFlow } from "@/components/StudyFlowProvider";
-import { orderSubjectsByCognitiveInterleaving } from "@/lib/cycle-architect-calc";
+import {
+  buildDynamicIntensiveTriggers,
+  describeLiveSubjectEdit,
+  evaluateCycleVerdict,
+  orderSubjectsByCognitiveInterleaving,
+} from "@/lib/cycle-architect-calc";
 import { analyzeCycleHealth } from "@/lib/cycle-health";
 import { clampInt } from "@/lib/session-block";
 import { DAYS, type Subject } from "@/lib/types";
@@ -30,6 +35,7 @@ import type {
   ArchitectSubjectRecommendation,
   CycleArchitectRequestPayload,
   CycleArchitectResponsePayload,
+  CycleVerdictResult,
   DayTimeBudget,
   StudyPhase,
   SubjectAssessmentInput,
@@ -139,6 +145,8 @@ export function CycleArchitectModal({
   const [resultSource, setResultSource] = useState<string | null>(null);
   const [resultNotice, setResultNotice] = useState<string | null>(null);
   const [editedSubjects, setEditedSubjects] = useState<ArchitectSubjectRecommendation[]>([]);
+  const [aiVerdict, setAiVerdict] = useState<CycleVerdictResult | null>(null);
+  const [verdictLoading, setVerdictLoading] = useState(false);
   const [interleaveOrder, setInterleaveOrder] = useState(true);
   const [syncBlockRange, setSyncBlockRange] = useState(true);
 
@@ -184,6 +192,30 @@ export function CycleArchitectModal({
       formattedDuration: `${hours}h ${mins}m`,
     };
   }, [editedSubjects, dailyBudgets, result]);
+
+  const hasManualEdits = useMemo(() => {
+    if (!result || result.subjects.length !== editedSubjects.length) return false;
+    return editedSubjects.some((sub, idx) => {
+      const orig = result.subjects[idx];
+      return (
+        !orig ||
+        orig.weight !== sub.weight ||
+        orig.study_minutes !== sub.study_minutes
+      );
+    });
+  }, [result, editedSubjects]);
+
+  const liveVerdict = useMemo(() => {
+    const weeklyMins = dailyBudgets.reduce((a, b) => a + b, 0);
+    return evaluateCycleVerdict(editedSubjects, weeklyMins);
+  }, [editedSubjects, dailyBudgets]);
+
+  const liveTriggers = useMemo(() => {
+    if (hasManualEdits) {
+      return buildDynamicIntensiveTriggers(editedSubjects, studyPhase);
+    }
+    return result?.intensive_triggers ?? [];
+  }, [hasManualEdits, editedSubjects, studyPhase, result]);
 
   if (!isOpen) return null;
 
@@ -266,12 +298,41 @@ export function CycleArchitectModal({
       setResultSource(typeof json.source === "string" ? json.source : null);
       setResultNotice(typeof json.notice === "string" ? json.notice : null);
       setEditedSubjects([...architectData.subjects]);
+      setAiVerdict(null);
       setStep("preview");
     } catch (err: any) {
       console.error("[CycleArchitectModal] erro:", err);
       setError(err.message || "Falha ao gerar o ciclo. Tente novamente.");
     } finally {
       setLoading(false);
+    }
+  }
+
+  async function handleRequestAiVerdict() {
+    if (!result || editedSubjects.length === 0 || verdictLoading) return;
+    setVerdictLoading(true);
+    try {
+      const weeklyMinutes = dailyBudgets.reduce((a, b) => a + b, 0);
+      const res = await fetch("/api/ciclo/veredito-ia", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          study_phase: studyPhase,
+          weekly_minutes: weeklyMinutes,
+          initial_subjects: result.subjects,
+          edited_subjects: editedSubjects,
+        }),
+      });
+      const json = await res.json();
+      if (res.ok && json?.verdict) {
+        setAiVerdict(json.verdict as CycleVerdictResult);
+      } else {
+        setAiVerdict(liveVerdict);
+      }
+    } catch {
+      setAiVerdict(liveVerdict);
+    } finally {
+      setVerdictLoading(false);
     }
   }
 
@@ -370,6 +431,7 @@ export function CycleArchitectModal({
   }
 
   function updateEditedSubjectWeight(index: number, delta: number) {
+    setAiVerdict(null);
     setEditedSubjects((prev) => {
       const next = [...prev];
       const target = next[index];
@@ -381,6 +443,7 @@ export function CycleArchitectModal({
   }
 
   function updateEditedSubjectMinutes(index: number, delta: number) {
+    setAiVerdict(null);
     setEditedSubjects((prev) => {
       const next = [...prev];
       const target = next[index];
@@ -436,6 +499,74 @@ export function CycleArchitectModal({
             <X size={18} />
           </button>
         </div>
+
+        {/* Painel Fixo de Saúde & Métricas na Prévia (sempre visível durante edições) */}
+        {!appliedSuccess && step === "preview" && result && (
+          <div className="px-5 py-3 border-b border-[var(--line)] bg-[color-mix(in_srgb,var(--signal)_4%,var(--surface))] space-y-2 shrink-0">
+            <div className="flex items-center justify-between flex-wrap gap-2">
+              <span className="font-bold text-xs sm:text-sm text-[var(--signal)] flex items-center gap-1.5">
+                <Sparkles size={14} /> {result.strategy_summary.strategy_name}
+              </span>
+              <div className="flex items-center gap-2">
+                {resultSource && (
+                  <span className="text-[10px] font-semibold px-2 py-0.5 rounded-full bg-[var(--mist)] text-[color-mix(in_srgb,var(--ink)_70%,transparent)]">
+                    {resultSource === "ai" ? "IA + Ciência" : "Motor Científico"}
+                  </span>
+                )}
+                <span className="text-[11px] font-semibold text-[color-mix(in_srgb,var(--ink)_75%,transparent)] font-mono-num">
+                  ~{livePreviewStats.weeklyRounds} voltas/semana
+                </span>
+              </div>
+            </div>
+            {resultNotice && (
+              <p className="text-[11px] text-[color-mix(in_srgb,var(--ink)_60%,transparent)]">
+                {resultNotice}
+              </p>
+            )}
+            <div className="grid grid-cols-2 sm:grid-cols-4 gap-2 text-center font-mono-num">
+              <div className="p-2 rounded-lg bg-[var(--surface)] border border-[var(--line)] text-xs">
+                <div className="text-[10px] text-[color-mix(in_srgb,var(--ink)_55%,transparent)] uppercase font-sans">
+                  Tempo da Volta
+                </div>
+                <div className="font-bold text-[var(--ink)]">
+                  {livePreviewStats.formattedDuration}
+                </div>
+              </div>
+              <div className="p-2 rounded-lg bg-[var(--surface)] border border-[var(--line)] text-xs">
+                <div className="text-[10px] text-[color-mix(in_srgb,var(--ink)_55%,transparent)] uppercase font-sans">
+                  Média / Bloco
+                </div>
+                <div className="font-bold text-[var(--ink)]">
+                  {livePreviewStats.averageBlockMinutes} min
+                </div>
+              </div>
+              <div className="p-2 rounded-lg bg-[var(--surface)] border border-[var(--line)] text-xs">
+                <div className="text-[10px] text-[color-mix(in_srgb,var(--ink)_55%,transparent)] uppercase font-sans">
+                  Slots no Ciclo
+                </div>
+                <div className="font-bold text-[var(--ink)]">
+                  {livePreviewStats.totalSlots} blocos
+                </div>
+              </div>
+              <div className="p-2 rounded-lg bg-[var(--surface)] border border-[var(--line)] text-xs">
+                <div className="text-[10px] text-[color-mix(in_srgb,var(--ink)_55%,transparent)] uppercase font-sans">
+                  Saúde do Ciclo
+                </div>
+                <div
+                  className={`font-bold ${
+                    livePreviewStats.health.isHealthy
+                      ? "text-emerald-600 dark:text-emerald-400"
+                      : "text-amber-600 dark:text-amber-400"
+                  }`}
+                >
+                  {livePreviewStats.health.isHealthy
+                    ? "100% Equilibrado"
+                    : `${livePreviewStats.health.metrics.maxSharePercent}% max`}
+                </div>
+              </div>
+            </div>
+          </div>
+        )}
 
         {/* Scrollable Content */}
         <div className="flex-1 overflow-y-auto p-5 space-y-5">
@@ -754,79 +885,74 @@ export function CycleArchitectModal({
           ) : (
             step === "preview" && result && (
             <div className="space-y-4">
-              {/* Card Resumo da Estratégia */}
-              <div className="p-4 rounded-xl border border-[color-mix(in_srgb,var(--signal)_35%,var(--line))] bg-[color-mix(in_srgb,var(--signal)_5%,var(--surface))] space-y-2.5">
-                <div className="flex items-center justify-between flex-wrap gap-2">
-                  <span className="font-bold text-xs sm:text-sm text-[var(--signal)] flex items-center gap-1.5">
-                    <Sparkles size={14} /> {result.strategy_summary.strategy_name}
-                  </span>
-                  <div className="flex items-center gap-2">
-                    {resultSource && (
-                      <span className="text-[10px] font-semibold px-2 py-0.5 rounded-full bg-[var(--mist)] text-[color-mix(in_srgb,var(--ink)_70%,transparent)]">
-                        {resultSource === "ai" ? "IA + Ciência" : "Motor Científico"}
-                      </span>
-                    )}
-                    <span className="text-[11px] font-semibold text-[color-mix(in_srgb,var(--ink)_75%,transparent)] font-mono-num">
-                      ~{livePreviewStats.weeklyRounds} voltas/semana
-                    </span>
-                  </div>
-                </div>
-                {resultNotice && (
-                  <p className="text-[11px] text-[color-mix(in_srgb,var(--ink)_60%,transparent)]">
-                    {resultNotice}
-                  </p>
-                )}
-                <div className="grid grid-cols-2 sm:grid-cols-4 gap-2 pt-1 text-center font-mono-num">
-                  <div className="p-2 rounded-lg bg-[var(--surface)] border border-[var(--line)] text-xs">
-                    <div className="text-[10px] text-[color-mix(in_srgb,var(--ink)_55%,transparent)] uppercase font-sans">
-                      Tempo da Volta
+              {/* Veredito Dinâmico / Parecer da IA sobre edições */}
+              {(() => {
+                const activeVerdict = aiVerdict ?? liveVerdict;
+                const boxStyle =
+                  activeVerdict.tone === "balanced"
+                    ? "border-emerald-500/35 bg-emerald-500/10 text-emerald-950 dark:text-emerald-100"
+                    : activeVerdict.tone === "caution"
+                      ? "border-amber-500/35 bg-amber-500/10 text-amber-950 dark:text-amber-100"
+                      : "border-red-500/35 bg-red-500/10 text-red-950 dark:text-red-100";
+                const iconColor =
+                  activeVerdict.tone === "balanced"
+                    ? "text-emerald-600 dark:text-emerald-400"
+                    : activeVerdict.tone === "caution"
+                      ? "text-amber-500"
+                      : "text-red-500";
+                return (
+                  <div className={`p-3.5 rounded-xl border space-y-2 text-xs ${boxStyle}`}>
+                    <div className="flex items-start justify-between gap-2">
+                      <div className="flex items-start gap-2 min-w-0">
+                        {activeVerdict.tone === "balanced" ? (
+                          <CheckCircle2 size={16} className={`shrink-0 mt-0.5 ${iconColor}`} />
+                        ) : (
+                          <AlertTriangle size={16} className={`shrink-0 mt-0.5 ${iconColor}`} />
+                        )}
+                        <div className="min-w-0">
+                          <div className="flex flex-wrap items-center gap-1.5">
+                            <span className="font-bold leading-snug">{activeVerdict.headline}</span>
+                            {aiVerdict && (
+                              <span className="text-[10px] font-semibold px-1.5 py-0.5 rounded-full bg-black/10 dark:bg-white/10">
+                                {aiVerdict.source === "ai" ? "Veredito da IA" : "Análise Científica"}
+                              </span>
+                            )}
+                          </div>
+                          <p className="mt-1 opacity-90 leading-relaxed">{activeVerdict.verdict}</p>
+                          {activeVerdict.suggestion && (
+                            <p className="mt-1 text-[11px] font-medium opacity-85">
+                              💡 {activeVerdict.suggestion}
+                            </p>
+                          )}
+                        </div>
+                      </div>
                     </div>
-                    <div className="font-bold text-[var(--ink)]">
-                      {livePreviewStats.formattedDuration}
-                    </div>
-                  </div>
-                  <div className="p-2 rounded-lg bg-[var(--surface)] border border-[var(--line)] text-xs">
-                    <div className="text-[10px] text-[color-mix(in_srgb,var(--ink)_55%,transparent)] uppercase font-sans">
-                      Média / Bloco
-                    </div>
-                    <div className="font-bold text-[var(--ink)]">
-                      {livePreviewStats.averageBlockMinutes} min
-                    </div>
-                  </div>
-                  <div className="p-2 rounded-lg bg-[var(--surface)] border border-[var(--line)] text-xs">
-                    <div className="text-[10px] text-[color-mix(in_srgb,var(--ink)_55%,transparent)] uppercase font-sans">
-                      Slots no Ciclo
-                    </div>
-                    <div className="font-bold text-[var(--ink)]">
-                      {livePreviewStats.totalSlots} blocos
-                    </div>
-                  </div>
-                  <div className="p-2 rounded-lg bg-[var(--surface)] border border-[var(--line)] text-xs">
-                    <div className="text-[10px] text-[color-mix(in_srgb,var(--ink)_55%,transparent)] uppercase font-sans">
-                      Saúde do Ciclo
-                    </div>
-                    <div
-                      className={`font-bold ${
-                        livePreviewStats.health.isHealthy
-                          ? "text-emerald-600 dark:text-emerald-400"
-                          : "text-amber-600 dark:text-amber-400"
-                      }`}
-                    >
-                      {livePreviewStats.health.isHealthy
-                        ? "100% Equilibrado"
-                        : `${livePreviewStats.health.metrics.maxSharePercent}% max`}
-                    </div>
-                  </div>
-                </div>
-              </div>
 
-              {/* Alerta Preventivo se houver */}
-              {(livePreviewStats.health.message || result.pedagogical_guidance.caution_warning) && (
-                <div className="flex items-start gap-2.5 p-3 rounded-xl border border-amber-500/30 bg-amber-500/10 text-xs text-amber-800 dark:text-amber-200">
-                  <AlertTriangle size={15} className="shrink-0 mt-0.5 text-amber-500" />
-                  <p>{livePreviewStats.health.message || result.pedagogical_guidance.caution_warning}</p>
-                </div>
-              )}
+                    {hasManualEdits && !aiVerdict && (
+                      <div className="pt-1 flex items-center justify-end">
+                        <button
+                          type="button"
+                          disabled={verdictLoading}
+                          onClick={() => void handleRequestAiVerdict()}
+                          className="inline-flex items-center gap-1.5 rounded-lg border border-current/25 bg-[var(--surface)]/80 hover:bg-[var(--surface)] px-2.5 py-1.5 text-[11px] font-semibold text-[var(--ink)] transition cursor-pointer disabled:opacity-60"
+                        >
+                          {verdictLoading ? (
+                            <>
+                              <RotateCw size={12} className="animate-spin" />
+                              Consultando IA sobre seus ajustes...
+                            </>
+                          ) : (
+                            <>
+                              <Sparkles size={12} className="text-[var(--signal)]" />
+                              Pedir veredito da IA sobre meus ajustes
+                            </>
+                          )}
+                        </button>
+                      </div>
+                    )}
+                  </div>
+                );
+              })()}
 
               {/* Tabela Interativa de Matérias com Controles Rápidos */}
               <div className="space-y-2">
@@ -839,84 +965,102 @@ export function CycleArchitectModal({
                   </span>
                 </div>
 
-                <div className="space-y-2 max-h-72 overflow-y-auto pr-1">
-                  {editedSubjects.map((sub, idx) => (
-                    <div
-                      key={idx}
-                      className="p-3 rounded-xl border border-[var(--line)] bg-[var(--surface)] shadow-2xs flex flex-col sm:flex-row sm:items-center justify-between gap-2.5 text-xs"
-                    >
-                      <div className="min-w-0 space-y-1">
-                        <div className="flex items-center gap-2">
-                          <span className="font-bold text-[var(--ink)] text-xs sm:text-sm truncate">
-                            {sub.name}
-                          </span>
-                          <span className="text-[10px] font-semibold px-2 py-0.5 rounded-full bg-[var(--mist)] text-[color-mix(in_srgb,var(--ink)_75%,transparent)]">
-                            {sub.nature === "conceptual" ? "📖 Teórica" : sub.nature === "practical" ? "🛠️ Prática" : "⚖️ Mista"}
-                          </span>
-                        </div>
-                        <p className="text-[11px] text-[color-mix(in_srgb,var(--ink)_60%,transparent)] leading-relaxed italic">
-                          {sub.pedagogical_reason}
-                        </p>
-                      </div>
+                <div className="space-y-2">
+                  {editedSubjects.map((sub, idx) => {
+                    const orig = result.subjects[idx];
+                    const isEdited =
+                      orig &&
+                      (orig.weight !== sub.weight || orig.study_minutes !== sub.study_minutes);
+                    const { reason, tip } = describeLiveSubjectEdit(sub, orig);
 
-                      {/* Controles de Peso e Minutos */}
-                      <div className="flex items-center gap-3 shrink-0 self-end sm:self-center font-mono-num">
-                        {/* Peso */}
-                        <div className="flex items-center gap-1 bg-[var(--mist)] px-2 py-1 rounded-lg border border-[var(--line)]">
-                          <span className="text-[10px] text-[color-mix(in_srgb,var(--ink)_55%,transparent)] font-sans mr-0.5">
-                            Peso:
-                          </span>
-                          <button
-                            type="button"
-                            onClick={() => updateEditedSubjectWeight(idx, -1)}
-                            className="size-5 grid place-items-center rounded bg-[var(--surface)] font-bold text-[var(--ink)] hover:text-[var(--signal)] cursor-pointer"
-                          >
-                            -
-                          </button>
-                          <span className="font-bold text-xs text-[var(--ink)] px-1">{sub.weight}x</span>
-                          <button
-                            type="button"
-                            onClick={() => updateEditedSubjectWeight(idx, 1)}
-                            className="size-5 grid place-items-center rounded bg-[var(--surface)] font-bold text-[var(--ink)] hover:text-[var(--signal)] cursor-pointer"
-                          >
-                            +
-                          </button>
+                    return (
+                      <div
+                        key={idx}
+                        className="p-3 rounded-xl border border-[var(--line)] bg-[var(--surface)] shadow-2xs flex flex-col sm:flex-row sm:items-center justify-between gap-2.5 text-xs"
+                      >
+                        <div className="min-w-0 space-y-1">
+                          <div className="flex items-center gap-2 flex-wrap">
+                            <span className="font-bold text-[var(--ink)] text-xs sm:text-sm truncate">
+                              {sub.name}
+                            </span>
+                            <span className="text-[10px] font-semibold px-2 py-0.5 rounded-full bg-[var(--mist)] text-[color-mix(in_srgb,var(--ink)_75%,transparent)]">
+                              {sub.nature === "conceptual" ? "📖 Teórica" : sub.nature === "practical" ? "🛠️ Prática" : "⚖️ Mista"}
+                            </span>
+                            {isEdited && (
+                              <span className="text-[10px] font-semibold px-1.5 py-0.5 rounded-full bg-[var(--signal-soft)] text-[var(--signal)]">
+                                Editado
+                              </span>
+                            )}
+                          </div>
+                          <p className="text-[11px] text-[color-mix(in_srgb,var(--ink)_65%,transparent)] leading-relaxed italic">
+                            {reason}
+                          </p>
+                          {tip && (
+                            <p className="text-[11px] text-amber-600 dark:text-amber-400 font-medium">
+                              ⚠️ {tip}
+                            </p>
+                          )}
                         </div>
 
-                        {/* Tempo */}
-                        <div className="flex items-center gap-1 bg-[var(--mist)] px-2 py-1 rounded-lg border border-[var(--line)]">
-                          <Clock size={11} className="text-[color-mix(in_srgb,var(--ink)_55%,transparent)] mr-0.5" />
-                          <button
-                            type="button"
-                            onClick={() => updateEditedSubjectMinutes(idx, -5)}
-                            className="size-5 grid place-items-center rounded bg-[var(--surface)] font-bold text-[var(--ink)] hover:text-[var(--signal)] cursor-pointer"
-                          >
-                            -
-                          </button>
-                          <span className="font-bold text-xs text-[var(--ink)] px-1">{sub.study_minutes}m</span>
-                          <button
-                            type="button"
-                            onClick={() => updateEditedSubjectMinutes(idx, 5)}
-                            className="size-5 grid place-items-center rounded bg-[var(--surface)] font-bold text-[var(--ink)] hover:text-[var(--signal)] cursor-pointer"
-                          >
-                            +
-                          </button>
+                        {/* Controles de Peso e Minutos */}
+                        <div className="flex items-center gap-3 shrink-0 self-end sm:self-center font-mono-num">
+                          {/* Peso */}
+                          <div className="flex items-center gap-1 bg-[var(--mist)] px-2 py-1 rounded-lg border border-[var(--line)]">
+                            <span className="text-[10px] text-[color-mix(in_srgb,var(--ink)_55%,transparent)] font-sans mr-0.5">
+                              Peso:
+                            </span>
+                            <button
+                              type="button"
+                              onClick={() => updateEditedSubjectWeight(idx, -1)}
+                              className="size-5 grid place-items-center rounded bg-[var(--surface)] font-bold text-[var(--ink)] hover:text-[var(--signal)] cursor-pointer"
+                            >
+                              -
+                            </button>
+                            <span className="font-bold text-xs text-[var(--ink)] px-1">{sub.weight}x</span>
+                            <button
+                              type="button"
+                              onClick={() => updateEditedSubjectWeight(idx, 1)}
+                              className="size-5 grid place-items-center rounded bg-[var(--surface)] font-bold text-[var(--ink)] hover:text-[var(--signal)] cursor-pointer"
+                            >
+                              +
+                            </button>
+                          </div>
+
+                          {/* Tempo */}
+                          <div className="flex items-center gap-1 bg-[var(--mist)] px-2 py-1 rounded-lg border border-[var(--line)]">
+                            <Clock size={11} className="text-[color-mix(in_srgb,var(--ink)_55%,transparent)] mr-0.5" />
+                            <button
+                              type="button"
+                              onClick={() => updateEditedSubjectMinutes(idx, -5)}
+                              className="size-5 grid place-items-center rounded bg-[var(--surface)] font-bold text-[var(--ink)] hover:text-[var(--signal)] cursor-pointer"
+                            >
+                              -
+                            </button>
+                            <span className="font-bold text-xs text-[var(--ink)] px-1">{sub.study_minutes}m</span>
+                            <button
+                              type="button"
+                              onClick={() => updateEditedSubjectMinutes(idx, 5)}
+                              className="size-5 grid place-items-center rounded bg-[var(--surface)] font-bold text-[var(--ink)] hover:text-[var(--signal)] cursor-pointer"
+                            >
+                              +
+                            </button>
+                          </div>
                         </div>
                       </div>
-                    </div>
-                  ))}
+                    );
+                  })}
                 </div>
               </div>
 
-              {/* Gatilhos de Modo Intensivo */}
-              {result.intensive_triggers && result.intensive_triggers.length > 0 && (
+              {/* Gatilhos de Modo Intensivo (atualizados ao vivo) */}
+              {liveTriggers.length > 0 && (
                 <div className="p-3 rounded-xl border border-[color-mix(in_srgb,var(--signal)_25%,var(--line))] bg-[var(--mist)] space-y-1.5">
                   <div className="flex items-center gap-1.5 text-xs font-bold text-[var(--ink)]">
                     <Zap size={14} className="fill-current text-[var(--signal)]" />
                     <span>Gatilhos Estratégicos para Modo Intensivo</span>
                   </div>
                   <div className="space-y-1">
-                    {result.intensive_triggers.map((t, idx) => (
+                    {liveTriggers.map((t, idx) => (
                       <p key={idx} className="text-[11px] text-[color-mix(in_srgb,var(--ink)_75%,transparent)] leading-relaxed">
                         • <strong className="text-[var(--ink)]">{t.subject_name} ({t.recommended_sprint_minutes}m):</strong> {t.condition}
                       </p>

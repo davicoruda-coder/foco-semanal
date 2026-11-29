@@ -68,3 +68,20 @@ export interface CycleArchitectResponsePayload {
   };
 }
 
+export type CycleVerdictTone = "balanced" | "caution" | "warning";
+
+export interface CycleVerdictResult {
+  tone: CycleVerdictTone;
+  headline: string;
+  verdict: string;
+  suggestion: string | null;
+  source?: "ai" | "heuristic";
+}
+
+export interface CycleVerdictRequestPayload {
+  study_phase: StudyPhase;
+  weekly_minutes: number;
+  initial_subjects: ArchitectSubjectRecommendation[];
+  edited_subjects: ArchitectSubjectRecommendation[];
+}
+

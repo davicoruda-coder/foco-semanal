@@ -3,6 +3,7 @@ import type {
   ArchitectSubjectRecommendation,
   CycleArchitectRequestPayload,
   CycleArchitectResponsePayload,
+  CycleVerdictResult,
   IntensiveTriggerRecommendation,
   SubjectAssessmentInput,
 } from "./cycle-architect-types";
@@ -122,7 +123,7 @@ export function calculateHeuristicCycleArchitecture(
       : 1.5;
 
   // 6. Gatilhos inteligentes para Modo Intensivo
-  const intensiveTriggers = buildIntensiveTriggers(normalizedSubjects, payload.study_phase);
+  const intensiveTriggers = buildDynamicIntensiveTriggers(normalizedSubjects, payload.study_phase);
 
   // 7. Orientações e avisos pedagógicos
   const cautionRisks = checkHiatusRisks(normalizedSubjects);
@@ -254,7 +255,7 @@ function buildPedagogicalReason(
   return `${weight}x no ciclo por aliar ${diff} e ${relevance}; ${natureDesc}.`;
 }
 
-function buildIntensiveTriggers(
+export function buildDynamicIntensiveTriggers(
   subjects: ArchitectSubjectRecommendation[],
   phase: string,
 ): IntensiveTriggerRecommendation[] {
@@ -344,18 +345,26 @@ export function sanitizeAndAuditArchitectPayload(
   const r = raw as Record<string, unknown>;
   const fallback = calculateHeuristicCycleArchitecture(fallbackInput);
 
-  const rawSubjects = Array.isArray(r.subjects) ? r.subjects : [];
+  const rawSubjects = Array.isArray(r.subjects)
+    ? r.subjects
+    : Array.isArray(r.disciplinas)
+      ? r.disciplinas
+      : [];
   if (rawSubjects.length === 0) {
     return fallback;
   }
 
   const sanitizedSubjects: ArchitectSubjectRecommendation[] = rawSubjects.map(
     (item, idx) => {
-      const matchFallback = fallbackInput.subjects[idx];
-      const name =
-        typeof item.name === "string" && item.name.trim().length > 0
-          ? item.name.trim()
-          : matchFallback?.name || `Matéria ${idx + 1}`;
+      const itemId = typeof item.id === "string" ? item.id : undefined;
+      const itemName = typeof item.name === "string" ? item.name.trim() : "";
+      const matchFallback =
+        fallbackInput.subjects.find(
+          (f) =>
+            (itemId && f.id === itemId) ||
+            (itemName && f.name.trim().toLowerCase() === itemName.toLowerCase()),
+        ) ?? fallbackInput.subjects[idx];
+      const name = itemName || matchFallback?.name || `Matéria ${idx + 1}`;
 
       const rawWeight = Number(item.weight);
       const weight =
@@ -534,4 +543,171 @@ export function orderSubjectsByCognitiveInterleaving<
   }
 
   return ordered;
+}
+
+/**
+ * Gera descrição e alerta cognitivo instantâneo quando o usuário altera peso ou minutos na prévia.
+ */
+export function describeLiveSubjectEdit(
+  sub: ArchitectSubjectRecommendation,
+  original?: ArchitectSubjectRecommendation,
+): { reason: string; tip: string | null } {
+  const isEdited =
+    !original ||
+    original.weight !== sub.weight ||
+    original.study_minutes !== sub.study_minutes;
+
+  let tip: string | null = null;
+  if (sub.nature === "conceptual" && sub.study_minutes > 40) {
+    tip = "Acima de 40m em teoria densa pode saturar a memória de trabalho.";
+  } else if (sub.nature === "practical" && sub.study_minutes < 35) {
+    tip = "Abaixo de 35m em prática pode interromper o raciocínio antes do fluxo.";
+  }
+
+  if (!isEdited && original?.pedagogical_reason) {
+    return { reason: original.pedagogical_reason, tip };
+  }
+
+  const natureLabel =
+    sub.nature === "conceptual"
+      ? `bloco teórico de ${sub.study_minutes}m`
+      : sub.nature === "practical"
+        ? `bloco prático de ${sub.study_minutes}m`
+        : `bloco misto de ${sub.study_minutes}m`;
+
+  const freqNote =
+    sub.weight >= 3
+      ? "alta presença no giro"
+      : sub.weight === 2
+        ? "presença reforçada no giro"
+        : "manutenção regular no giro";
+
+  return {
+    reason: `Ajustado para ${sub.weight}x (${freqNote}) com ${natureLabel}.`,
+    tip,
+  };
+}
+
+/**
+ * Avalia instantaneamente a saúde e o equilíbrio das edições antes de aprovar o ciclo.
+ * Mantém tom positivo, encorajador e realista.
+ */
+export function evaluateCycleVerdict(
+  subjects: ArchitectSubjectRecommendation[],
+  weeklyMinutes: number,
+): CycleVerdictResult {
+  if (subjects.length === 0) {
+    return {
+      tone: "warning",
+      headline: "Nenhuma matéria no ciclo",
+      verdict: "Adicione ao menos uma matéria para poder aplicar o ciclo.",
+      suggestion: null,
+      source: "heuristic",
+    };
+  }
+
+  const totalSlots = subjects.reduce((acc, s) => acc + Math.max(1, s.weight), 0);
+  const totalCycleMinutes = subjects.reduce(
+    (acc, s) => acc + Math.max(1, s.weight) * Math.max(1, s.study_minutes),
+    0,
+  );
+
+  const health = analyzeCycleHealth(
+    subjects.map((s) => ({
+      id: s.id || s.name,
+      name: s.name,
+      weight: s.weight,
+      active: true,
+      is_free: false,
+    })),
+  );
+
+  let dominantTimeSubject = subjects[0];
+  let maxTimeMinutes = 0;
+  for (const s of subjects) {
+    const t = Math.max(1, s.weight) * Math.max(1, s.study_minutes);
+    if (t > maxTimeMinutes) {
+      maxTimeMinutes = t;
+      dominantTimeSubject = s;
+    }
+  }
+  const maxTimeSharePercent =
+    totalCycleMinutes > 0 ? Math.round((maxTimeMinutes / totalCycleMinutes) * 100) : 0;
+
+  const weeklyRounds =
+    totalCycleMinutes > 0 && weeklyMinutes > 0
+      ? Number((weeklyMinutes / totalCycleMinutes).toFixed(1))
+      : 1.5;
+
+  const conceptualHeavy = subjects.filter(
+    (s) => s.nature === "conceptual" && s.study_minutes > 45,
+  );
+  const practicalShort = subjects.filter(
+    (s) => s.nature === "practical" && s.study_minutes < 35,
+  );
+
+  // Caso 1: Desequilíbrio estrutural de slots (>50% ou monopólio detectado pelo Pigeonhole)
+  if (!health.isHealthy && subjects.length > 1) {
+    const domName = health.dominantSubject?.name || dominantTimeSubject.name;
+    return {
+      tone: "warning",
+      headline: `Atenção: ${domName} está dominando o ciclo`,
+      verdict: `Você deu bastante prioridade para ${domName} (${health.metrics.maxSharePercent}% dos blocos), o que é ótimo se for sua urgência, mas acima de 50% o ciclo não consegue intercalar sem repetir a mesma matéria seguida.`,
+      suggestion: `Reduza 1x de ${domName} ou aumente 1x em outras duas matérias para restaurar a alternância saudável.`,
+      source: "heuristic",
+    };
+  }
+
+  // Caso 2: Slots passaram, mas em TEMPO REAL uma matéria concentra >= 42% da carga horária (com 3+ matérias)
+  if (subjects.length >= 3 && maxTimeSharePercent >= 42) {
+    return {
+      tone: "caution",
+      headline: `Foco forte em ${dominantTimeSubject.name} (${maxTimeSharePercent}% do tempo)`,
+      verdict: `O ciclo continua válido e bem intercalado nos blocos, mas pela combinação de peso e minutos ${dominantTimeSubject.name} consome ${maxTimeSharePercent}% das horas da volta.`,
+      suggestion: `Se essa concentração é intencional para sua prioridade atual, pode aplicar tranquilamente; senão, reduza um pouco o peso ou duração dela.`,
+      source: "heuristic",
+    };
+  }
+
+  // Caso 3: Volta muito longa para o orçamento semanal (< 0.8 voltas/semana)
+  if (weeklyRounds < 0.8) {
+    return {
+      tone: "caution",
+      headline: `Volta longa (~${weeklyRounds} voltas por semana)`,
+      verdict: `Com o volume atual (${Math.floor(totalCycleMinutes / 60)}h ${totalCycleMinutes % 60}m na volta), você leva mais de 9 dias para fechar uma rodada — matérias de peso 1x podem ficar com intervalo longo de esquecimento.`,
+      suggestion: `Tente reduzir alguns pesos ou baixar blocos de 50m para 40m para o ciclo girar mais rápido.`,
+      source: "heuristic",
+    };
+  }
+
+  // Caso 4: Alerta suave de ergonomia cognitiva
+  if (conceptualHeavy.length > 0 || practicalShort.length > 0) {
+    const parts: string[] = [];
+    if (conceptualHeavy.length > 0) {
+      parts.push(
+        `${conceptualHeavy.map((s) => s.name).join(", ")} (teórica com mais de 45m pode cansar a memória de trabalho)`,
+      );
+    }
+    if (practicalShort.length > 0) {
+      parts.push(
+        `${practicalShort.map((s) => s.name).join(", ")} (prática abaixo de 35m pode cortar o estado de fluxo)`,
+      );
+    }
+    return {
+      tone: "caution",
+      headline: "Ciclo equilibrado com pequeno ajuste ergonômico possível",
+      verdict: `A distribuição de pesos está saudável (~${weeklyRounds} voltas/semana). Apenas observe: ${parts.join("; ")}.`,
+      suggestion: "Se esses tempos forem confortáveis no seu dia a dia, está pronto para aplicar!",
+      source: "heuristic",
+    };
+  }
+
+  // Caso 5: Tudo redondo!
+  return {
+    tone: "balanced",
+    headline: "Ciclo muito bem equilibrado",
+    verdict: `Excelente combinação! Os ${totalSlots} blocos mantêm alternância limpa, carga sustentável (~${weeklyRounds} voltas/semana) e tempos compatíveis com a natureza de cada matéria.`,
+    suggestion: null,
+    source: "heuristic",
+  };
 }

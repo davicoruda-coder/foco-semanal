@@ -6,6 +6,7 @@ import {
   getEffectiveAIConfig,
   recordAIUsage,
 } from "@/lib/ai/client";
+import { extractJsonObject } from "@/lib/ai/json";
 import { sanitizeAndAuditArchitectPayload } from "@/lib/cycle-architect-calc";
 import type { CycleArchitectRequestPayload } from "@/lib/cycle-architect-types";
 
@@ -50,7 +51,7 @@ Retorne EXCLUSIVAMENTE um objeto JSON válido, sem cercas de markdown (sem \`\`\
       "study_minutes": 30,
       "nature": "conceptual | practical | mixed",
       "allowed_days": null,
-      "pedagogical_reason": "Justificativa científica de 1 a 2 linhas"
+      "pedagogical_reason": "Justificativa científica curta (1 frase de até 120 caracteres)"
     }
   ],
   "cycle_health": {
@@ -166,28 +167,31 @@ Gere agora a resposta estritamente em JSON conforme o schema do sistema.`;
       ],
       temperature: 0.25,
       responseFormat: "json_object",
-      maxTokens: 1800,
+      maxTokens: 4096,
     });
 
-    let parsedRaw: unknown = null;
-    if (typeof aiResponse.content === "string") {
-      try {
-        const cleaned = aiResponse.content
-          .replace(/```json/gi, "")
-          .replace(/```/g, "")
-          .trim();
-        parsedRaw = JSON.parse(cleaned);
-      } catch (parseErr) {
-        console.warn("[arquiteto-ia] falha ao fazer JSON.parse do LLM:", parseErr);
-      }
+    const parsedRaw =
+      typeof aiResponse.content === "string"
+        ? extractJsonObject(aiResponse.content)
+        : null;
+
+    if (!parsedRaw && typeof aiResponse.content === "string") {
+      console.warn(
+        "[arquiteto-ia] falha ao extrair JSON do LLM:",
+        aiResponse.content.slice(0, 300),
+      );
+    }
+
+    // Normaliza chave alternativa caso o modelo retorne "disciplinas"
+    if (parsedRaw && !Array.isArray(parsedRaw.subjects) && Array.isArray(parsedRaw.disciplinas)) {
+      parsedRaw.subjects = parsedRaw.disciplinas;
     }
 
     // Verifica se a resposta da IA realmente trouxe matérias válidas
     const hasValidAiSubjects =
       Boolean(parsedRaw) &&
-      typeof parsedRaw === "object" &&
-      Array.isArray((parsedRaw as Record<string, unknown>).subjects) &&
-      ((parsedRaw as Record<string, unknown>).subjects as unknown[]).length > 0;
+      Array.isArray(parsedRaw?.subjects) &&
+      (parsedRaw.subjects as unknown[]).length > 0;
 
     // 7. Sanitização, Auditoria e Aplicação da Restrição Pigeonhole
     const finalResult = sanitizeAndAuditArchitectPayload(parsedRaw, body);
