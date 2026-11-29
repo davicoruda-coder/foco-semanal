@@ -686,9 +686,12 @@ export function StudySessionChrome() {
               <button
                 type="button"
                 className="w-full py-2.5 text-xs sm:text-sm font-medium text-[var(--signal)] hover:bg-[color-mix(in_srgb,var(--signal)_8%,var(--surface))] rounded-[var(--radius-btn)] border border-[color-mix(in_srgb,var(--signal)_25%,transparent)] transition flex items-center justify-center gap-1.5 cursor-pointer"
-                onClick={() => afterNotesThen(flow.chooseRest)}
+                onClick={() => afterNotesThen(() => flow.chooseRest())}
               >
-                <span>Descansar ({flow.settings.restMinutes} min)</span>
+                <span>
+                  Descansar ({flow.recommendedRestMinutes} min
+                  {flow.settings.restMode === "proportional" ? " · proporcional" : ""})
+                </span>
               </button>
               <button
                 type="button"
@@ -703,9 +706,12 @@ export function StudySessionChrome() {
               <button
                 type="button"
                 className="btn btn-primary w-full py-3 text-sm font-semibold tracking-wide flex items-center justify-center gap-2 cursor-pointer"
-                onClick={() => afterNotesThen(flow.chooseRest)}
+                onClick={() => afterNotesThen(() => flow.chooseRest())}
               >
-                <span>Descansar ({flow.settings.restMinutes} min)</span>
+                <span>
+                  Descansar ({flow.recommendedRestMinutes} min
+                  {flow.settings.restMode === "proportional" ? " · proporcional" : ""})
+                </span>
               </button>
               <button
                 type="button"
@@ -789,7 +795,7 @@ export function StudySessionChrome() {
               Você atingiu <strong>{flow.settings.maxContinuousMinutes} minutos</strong> de estudo contínuo. A neurociência comprova que após 90 minutos a retenção de memória diminui e a fadiga se acumula rapidamente.
             </p>
             <p className="mt-2 text-xs text-[color-mix(in_srgb,var(--ink)_60%,transparent)] leading-relaxed">
-              Uma pausa de {flow.settings.restMinutes} minutos agora vai consolidar os conhecimentos absorvidos e restaurar seus níveis de foco para a próxima etapa.
+              Uma pausa de {flow.ultradianRestMinutes} minutos agora vai consolidar os conhecimentos absorvidos e restaurar seus níveis de foco para a próxima etapa.
             </p>
           </div>
         </div>
@@ -800,10 +806,10 @@ export function StudySessionChrome() {
             className="btn btn-primary w-full py-3 text-sm font-semibold tracking-wide flex items-center justify-center gap-2 cursor-pointer bg-indigo-600 hover:bg-indigo-700 border-indigo-700 text-white shadow-sm"
             onClick={() => {
               flow.dismissContinuousFocusAlert();
-              flow.chooseRest();
+              flow.chooseRest(flow.ultradianRestMinutes);
             }}
           >
-            <span>Fazer pausa recomendada ({flow.settings.restMinutes} min)</span>
+            <span>Fazer pausa recomendada ({flow.ultradianRestMinutes} min)</span>
           </button>
           <button
             type="button"

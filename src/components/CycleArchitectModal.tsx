@@ -20,7 +20,10 @@ import {
   Layers,
 } from "lucide-react";
 import { useApp } from "@/components/AppProvider";
+import { useStudyFlow } from "@/components/StudyFlowProvider";
+import { orderSubjectsByCognitiveInterleaving } from "@/lib/cycle-architect-calc";
 import { analyzeCycleHealth } from "@/lib/cycle-health";
+import { clampInt } from "@/lib/session-block";
 import { DAYS, type Subject } from "@/lib/types";
 import { newId } from "@/lib/demo-store";
 import type {
@@ -81,6 +84,7 @@ export function CycleArchitectModal({
   onClose: () => void;
 }) {
   const { data, setData } = useApp();
+  const { settings: flowSettings, saveSettings: saveFlowSettings } = useStudyFlow();
 
   const [step, setStep] = useState<Step>("availability");
   const [loading, setLoading] = useState(false);
@@ -122,6 +126,8 @@ export function CycleArchitectModal({
   const [resultSource, setResultSource] = useState<string | null>(null);
   const [resultNotice, setResultNotice] = useState<string | null>(null);
   const [editedSubjects, setEditedSubjects] = useState<ArchitectSubjectRecommendation[]>([]);
+  const [interleaveOrder, setInterleaveOrder] = useState(true);
+  const [syncBlockRange, setSyncBlockRange] = useState(true);
 
   // 5. Horas semanais e métricas ao vivo (unconditionally declared at top level)
   const totalWeeklyHours = useMemo(() => {
@@ -259,12 +265,16 @@ export function CycleArchitectModal({
   function handleApplyCycle() {
     if (!result || editedSubjects.length === 0) return;
 
+    const subjectsToApply = interleaveOrder
+      ? orderSubjectsByCognitiveInterleaving(editedSubjects)
+      : editedSubjects;
+
     setData((prev) => {
       const existingSubjects = [...(prev.subjects ?? [])];
       const updatedList: Subject[] = [];
 
       // Atualiza matérias existentes ou insere novas
-      for (const rec of editedSubjects) {
+      for (const rec of subjectsToApply) {
         const foundIndex = existingSubjects.findIndex(
           (s) => (rec.id && s.id === rec.id) || s.name.trim().toLowerCase() === rec.name.trim().toLowerCase(),
         );
@@ -276,6 +286,7 @@ export function CycleArchitectModal({
             weight: rec.weight,
             study_minutes: rec.study_minutes,
             study_days: rec.allowed_days ?? s.study_days,
+            cycle_order: updatedList.length + 1,
             cycle_done: 0, // Reinicia contagem de voltas para calibrar com o novo ciclo
           });
           existingSubjects.splice(foundIndex, 1);
@@ -300,12 +311,36 @@ export function CycleArchitectModal({
         }
       }
 
-      // Mantém matérias que não estavam na lista como estavam
+      const remaining = existingSubjects.map((s, idx) => ({
+        ...s,
+        cycle_order: updatedList.length + idx + 1,
+      }));
+
+      // Mantém matérias fora do ciclo após as matérias arquitetadas
       return {
         ...prev,
-        subjects: [...updatedList, ...existingSubjects],
+        subjects: [...updatedList, ...remaining],
       };
     });
+
+    if (syncBlockRange) {
+      const minsList = subjectsToApply.map((s) => s.study_minutes);
+      const minBlock = Math.min(...minsList);
+      const maxBlock = Math.max(...minsList);
+      const nextMin = clampInt(minBlock, 15, 60);
+      const nextMax = clampInt(Math.max(50, maxBlock), nextMin, 120);
+      const nextTarget = clampInt(
+        livePreviewStats.averageBlockMinutes,
+        nextMin,
+        nextMax,
+      );
+      saveFlowSettings({
+        ...flowSettings,
+        minMinutes: nextMin,
+        maxMinutes: nextMax,
+        targetMinutes: nextTarget,
+      });
+    }
 
     onClose();
   }
@@ -836,6 +871,43 @@ export function CycleArchitectModal({
                   </div>
                 </div>
               )}
+
+              {/* Opções automáticas ao aplicar */}
+              <div className="p-3 rounded-xl border border-[var(--line)] bg-[var(--surface)] space-y-2 text-xs">
+                <label className="flex items-start gap-2.5 cursor-pointer select-none">
+                  <input
+                    type="checkbox"
+                    checked={interleaveOrder}
+                    onChange={(e) => setInterleaveOrder(e.target.checked)}
+                    className="mt-0.5 accent-[var(--signal)] cursor-pointer"
+                  />
+                  <div>
+                    <span className="font-semibold text-[var(--ink)]">
+                      Ordenar fila intercalando Prática e Teoria (Recomendado)
+                    </span>
+                    <p className="text-[11px] text-[color-mix(in_srgb,var(--ink)_60%,transparent)]">
+                      Alterna matérias de naturezas diferentes para evitar fadiga e interferência entre sessões parecidas.
+                    </p>
+                  </div>
+                </label>
+
+                <label className="flex items-start gap-2.5 cursor-pointer select-none">
+                  <input
+                    type="checkbox"
+                    checked={syncBlockRange}
+                    onChange={(e) => setSyncBlockRange(e.target.checked)}
+                    className="mt-0.5 accent-[var(--signal)] cursor-pointer"
+                  />
+                  <div>
+                    <span className="font-semibold text-[var(--ink)]">
+                      Calibrar limites de sessão (Mín / Meta / Máx) para estes blocos
+                    </span>
+                    <p className="text-[11px] text-[color-mix(in_srgb,var(--ink)_60%,transparent)]">
+                      Ajusta os Ajustes de bloco automaticamente para evitar junções forçadas ou cortes de tempo.
+                    </p>
+                  </div>
+                </label>
+              </div>
 
               {/* Orientação Pedagógica Geral */}
               <div className="p-3 rounded-xl border border-[var(--line)] bg-[var(--mist)]/40 space-y-1 text-xs">

@@ -475,3 +475,63 @@ export function sanitizeAndAuditArchitectPayload(
     },
   };
 }
+
+/**
+ * Ordena a lista de disciplinas alternando suas naturezas cognitivas
+ * (Prática ↔ Conceitual ↔ Mista) para minimizar interferência de memória
+ * e fadiga mental específica de blocos semelhantes em sequência.
+ */
+export function orderSubjectsByCognitiveInterleaving<
+  T extends { nature?: string; weight?: number },
+>(subjects: T[]): T[] {
+  if (subjects.length <= 2) return [...subjects];
+
+  const buckets = new Map<string, T[]>();
+  for (const s of subjects) {
+    const key =
+      s.nature === "practical" || s.nature === "conceptual" || s.nature === "mixed"
+        ? s.nature
+        : "conceptual";
+    const list = buckets.get(key) ?? [];
+    list.push(s);
+    buckets.set(key, list);
+  }
+
+  for (const [, list] of buckets) {
+    list.sort((a, b) => (b.weight ?? 1) - (a.weight ?? 1));
+  }
+
+  const ordered: T[] = [];
+  let lastNature: string | null = null;
+
+  while (ordered.length < subjects.length) {
+    let chosenKey: string | null = null;
+    let bestCount = -1;
+
+    for (const [key, list] of buckets) {
+      if (list.length === 0) continue;
+      if (key !== lastNature && list.length > bestCount) {
+        bestCount = list.length;
+        chosenKey = key;
+      }
+    }
+
+    if (!chosenKey) {
+      for (const [key, list] of buckets) {
+        if (list.length > bestCount) {
+          bestCount = list.length;
+          chosenKey = key;
+        }
+      }
+    }
+
+    if (!chosenKey) break;
+    const nextItem = buckets.get(chosenKey)?.shift();
+    if (nextItem) {
+      ordered.push(nextItem);
+      lastNature = chosenKey;
+    }
+  }
+
+  return ordered;
+}

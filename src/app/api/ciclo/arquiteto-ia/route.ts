@@ -182,6 +182,13 @@ Gere agora a resposta estritamente em JSON conforme o schema do sistema.`;
       }
     }
 
+    // Verifica se a resposta da IA realmente trouxe matérias válidas
+    const hasValidAiSubjects =
+      Boolean(parsedRaw) &&
+      typeof parsedRaw === "object" &&
+      Array.isArray((parsedRaw as Record<string, unknown>).subjects) &&
+      ((parsedRaw as Record<string, unknown>).subjects as unknown[]).length > 0;
+
     // 7. Sanitização, Auditoria e Aplicação da Restrição Pigeonhole
     const finalResult = sanitizeAndAuditArchitectPayload(parsedRaw, body);
 
@@ -190,8 +197,14 @@ Gere agora a resposta estritamente em JSON conforme o schema do sistema.`;
 
     return NextResponse.json({
       success: true,
-      source: "ai",
+      source: hasValidAiSubjects ? "ai" : "heuristic_fallback",
       architectResult: finalResult,
+      ...(hasValidAiSubjects
+        ? {}
+        : {
+            notice:
+              "A IA retornou formato inesperado; aplicado o motor científico determinístico.",
+          }),
     });
   } catch (err: unknown) {
     console.error("[arquiteto-ia] exceção durante processamento:", err);

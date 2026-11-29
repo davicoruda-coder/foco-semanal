@@ -1,5 +1,7 @@
 import type { Subject } from "@/lib/types";
 
+export type RestMode = "proportional" | "fixed";
+
 export type BlockRangeSettings = {
   /** Meta do bloco (minutos). */
   targetMinutes: number;
@@ -7,8 +9,10 @@ export type BlockRangeSettings = {
   minMinutes: number;
   /** Máximo aceitável do bloco. */
   maxMinutes: number;
-  /** Descanso após o bloco (minutos). */
+  /** Descanso fixo após o bloco (minutos). */
   restMinutes: number;
+  /** Modo de descanso: proporcional ao bloco estudado ou fixo. */
+  restMode: RestMode;
   /** Limite de foco contínuo recomendado em minutos (padrão: 90 min / 1h30). 0 desativa. */
   maxContinuousMinutes: number;
 };
@@ -17,7 +21,8 @@ export const DEFAULT_BLOCK_RANGE: BlockRangeSettings = {
   targetMinutes: 40,
   minMinutes: 35,
   maxMinutes: 50,
-  restMinutes: 20,
+  restMinutes: 10,
+  restMode: "proportional",
   maxContinuousMinutes: 90,
 };
 
@@ -26,6 +31,30 @@ const RANGE_KEY = "foco_semanal_block_range_v1";
 export function clampInt(n: number, min: number, max: number) {
   if (!Number.isFinite(n)) return min;
   return Math.min(max, Math.max(min, Math.floor(n)));
+}
+
+/**
+ * Calcula os minutos de pausa recomendados conforme o tempo estudado:
+ * - Modo "fixed": usa `settings.restMinutes` (garantindo mínimo de 15m no alerta ultradiano).
+ * - Modo "proportional": escala conforme evidência de micro-pausas e ritmo ultradiano:
+ *   <= 30m -> 5m | 31–45m -> 10m | 46–65m -> 15m | > 65m ou fadiga (90m) -> 20m.
+ */
+export function computeRestMinutes(
+  studiedMinutes: number,
+  settings: Pick<BlockRangeSettings, "restMinutes" | "restMode" | "maxContinuousMinutes">,
+  isUltradianAlert = false,
+): number {
+  if (settings.restMode === "fixed") {
+    if (isUltradianAlert) {
+      return clampInt(Math.max(settings.restMinutes, 15), 1, 60);
+    }
+    return clampInt(settings.restMinutes, 1, 60);
+  }
+
+  if (isUltradianAlert || studiedMinutes > 65) return 20;
+  if (studiedMinutes >= 46) return 15;
+  if (studiedMinutes >= 31) return 10;
+  return 5;
 }
 
 export function readBlockRange(
@@ -50,6 +79,8 @@ export function readBlockRange(
     const parsed = JSON.parse(raw) as Partial<BlockRangeSettings>;
     const min = clampInt(parsed.minMinutes ?? base.minMinutes, 10, 120);
     const max = clampInt(parsed.maxMinutes ?? base.maxMinutes, min, 180);
+    const restMode: RestMode =
+      parsed.restMode === "fixed" ? "fixed" : "proportional";
     return {
       targetMinutes: clampInt(
         parsed.targetMinutes ?? base.targetMinutes,
@@ -63,6 +94,7 @@ export function readBlockRange(
         1,
         60,
       ),
+      restMode,
       maxContinuousMinutes:
         typeof parsed.maxContinuousMinutes === "number"
           ? clampInt(parsed.maxContinuousMinutes, 0, 240)
@@ -77,11 +109,14 @@ export function writeBlockRange(settings: BlockRangeSettings) {
   if (typeof window === "undefined") return;
   const min = clampInt(settings.minMinutes, 10, 120);
   const max = clampInt(settings.maxMinutes, min, 180);
+  const restMode: RestMode =
+    settings.restMode === "fixed" ? "fixed" : "proportional";
   const next: BlockRangeSettings = {
     minMinutes: min,
     maxMinutes: max,
     targetMinutes: clampInt(settings.targetMinutes, min, max),
     restMinutes: clampInt(settings.restMinutes, 1, 60),
+    restMode,
     maxContinuousMinutes: clampInt(settings.maxContinuousMinutes ?? 90, 0, 240),
   };
   try {

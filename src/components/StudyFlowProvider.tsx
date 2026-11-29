@@ -22,6 +22,7 @@ import {
 } from "@/lib/audio";
 import {
   blockTotalMinutes,
+  computeRestMinutes,
   formatBlockSummary,
   packStudyBlock,
   readBlockRange,
@@ -64,6 +65,8 @@ type StudyFlowContextValue = {
   /** Índice da matéria atual no bloco (útil em subject_notes). */
   currentIndex: number;
   restSecondsLeft: number;
+  recommendedRestMinutes: number;
+  ultradianRestMinutes: number;
   settings: BlockRangeSettings;
   refreshSettings: () => void;
   saveSettings: (next: BlockRangeSettings) => void;
@@ -102,7 +105,7 @@ type StudyFlowContextValue = {
   resumeSession: () => void;
   /** Zera o bloco atual e recomeça do início. */
   resetSession: () => void;
-  chooseRest: () => void;
+  chooseRest: (overrideMinutes?: number) => void;
   chooseContinue: () => void;
   chooseFinish: () => void;
   /** Após anotar a matéria do meio do bloco, segue para a próxima. */
@@ -701,18 +704,63 @@ export function StudyFlowProvider({ children }: { children: ReactNode }) {
     intensiveDurationMinutes,
   ]);
 
-  const chooseRest = useCallback(() => {
-    setCycleRoundCompleted(null);
-    playAlarmTone({ repeats: 1 });
-    const ends = Date.now() + settings.restMinutes * 60 * 1000;
-    setRestEndsAt(ends);
-    setPhase("resting");
-    setBlock([]);
-    setCurrentIndex(0);
-    setContinuousFocusSeconds(0);
-    setHasWarnedContinuous(false);
-    setShowContinuousFocusAlert(false);
-  }, [settings.restMinutes]);
+  const sessionMinutesForRest = useMemo(() => {
+    if (block.length > 0) return blockTotalMinutes(block);
+    if (isIntensiveSession && intensiveDurationMinutes) {
+      return intensiveDurationMinutes;
+    }
+    const elapsed = Math.round(continuousFocusSeconds / 60);
+    return elapsed > 0 ? elapsed : settings.targetMinutes;
+  }, [
+    block,
+    isIntensiveSession,
+    intensiveDurationMinutes,
+    continuousFocusSeconds,
+    settings.targetMinutes,
+  ]);
+
+  const recommendedRestMinutes = useMemo(
+    () =>
+      computeRestMinutes(
+        Math.max(sessionMinutesForRest, Math.round(continuousFocusSeconds / 60)),
+        settings,
+        showContinuousFocusAlert,
+      ),
+    [sessionMinutesForRest, continuousFocusSeconds, settings, showContinuousFocusAlert],
+  );
+
+  const ultradianRestMinutes = useMemo(
+    () =>
+      computeRestMinutes(
+        Math.max(
+          settings.maxContinuousMinutes || 90,
+          Math.round(continuousFocusSeconds / 60),
+        ),
+        settings,
+        true,
+      ),
+    [settings, continuousFocusSeconds],
+  );
+
+  const chooseRest = useCallback(
+    (overrideMinutes?: number) => {
+      setCycleRoundCompleted(null);
+      playAlarmTone({ repeats: 1 });
+      const mins =
+        typeof overrideMinutes === "number"
+          ? overrideMinutes
+          : recommendedRestMinutes;
+      const ends = Date.now() + mins * 60 * 1000;
+      setRestEndsAt(ends);
+      setPhase("resting");
+      setBlock([]);
+      setCurrentIndex(0);
+      setContinuousFocusSeconds(0);
+      setHasWarnedContinuous(false);
+      setShowContinuousFocusAlert(false);
+    },
+    [recommendedRestMinutes],
+  );
 
   const chooseContinue = useCallback(() => {
     setCycleRoundCompleted(null);
@@ -1009,6 +1057,8 @@ export function StudyFlowProvider({ children }: { children: ReactNode }) {
       currentSubjectId,
       currentIndex,
       restSecondsLeft,
+      recommendedRestMinutes,
+      ultradianRestMinutes,
       settings,
       refreshSettings,
       saveSettings,
@@ -1056,6 +1106,8 @@ export function StudyFlowProvider({ children }: { children: ReactNode }) {
       currentSubjectId,
       currentIndex,
       restSecondsLeft,
+      recommendedRestMinutes,
+      ultradianRestMinutes,
       settings,
       refreshSettings,
       saveSettings,

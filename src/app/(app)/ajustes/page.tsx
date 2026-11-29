@@ -68,6 +68,7 @@ import { MIN_PASSWORD_LENGTH, isValidNewPassword, newPasswordHint } from "@/lib/
 import {
   clampInt,
   type BlockRangeSettings,
+  type RestMode,
 } from "@/lib/session-block";
 import type { ThemePref } from "@/lib/types";
 
@@ -926,6 +927,53 @@ export default function AjustesPage() {
   );
 }
 
+const SESSION_PRESETS: {
+  id: string;
+  label: string;
+  desc: string;
+  values: BlockRangeSettings;
+}[] = [
+  {
+    id: "equilibrado",
+    label: "Equilibrado (Recomendado)",
+    desc: "Meta 40m · Pausa proporcional",
+    values: {
+      targetMinutes: 40,
+      minMinutes: 30,
+      maxMinutes: 55,
+      restMinutes: 10,
+      restMode: "proportional",
+      maxContinuousMinutes: 90,
+    },
+  },
+  {
+    id: "pomodoro",
+    label: "Pomodoro 25/5",
+    desc: "Blocos curtos · Pausa fixa 5m",
+    values: {
+      targetMinutes: 25,
+      minMinutes: 20,
+      maxMinutes: 30,
+      restMinutes: 5,
+      restMode: "fixed",
+      maxContinuousMinutes: 90,
+    },
+  },
+  {
+    id: "imersao",
+    label: "Imersão / Código",
+    desc: "Meta 50m · Pausa proporcional",
+    values: {
+      targetMinutes: 50,
+      minMinutes: 40,
+      maxMinutes: 65,
+      restMinutes: 15,
+      restMode: "proportional",
+      maxContinuousMinutes: 90,
+    },
+  },
+];
+
 function SessionBlockSettings() {
   const { settings, saveSettings, refreshSettings } = useStudyFlow();
   const [draft, setDraft] = useState<{
@@ -933,6 +981,7 @@ function SessionBlockSettings() {
     minMinutes: number | "";
     maxMinutes: number | "";
     restMinutes: number | "";
+    restMode: RestMode;
     maxContinuousMinutes: number | "";
   }>(settings);
   const [isDirty, setIsDirty] = useState(false);
@@ -948,7 +997,13 @@ function SessionBlockSettings() {
     }
   }, [settings, isDirty]);
 
-  function patch<K extends keyof BlockRangeSettings>(
+  function applyPreset(preset: BlockRangeSettings) {
+    setIsDirty(true);
+    setSavedMsg(null);
+    setDraft(preset);
+  }
+
+  function patch<K extends keyof Omit<BlockRangeSettings, "restMode">>(
     key: K,
     value: number | string,
   ) {
@@ -971,7 +1026,7 @@ function SessionBlockSettings() {
     }
   }
 
-  function handleBlur(key: keyof BlockRangeSettings) {
+  function handleBlur(key: keyof Omit<BlockRangeSettings, "restMode">) {
     setDraft((prev) => {
       const val = prev[key];
       if (val === "" || typeof val !== "number" || Number.isNaN(val)) {
@@ -979,7 +1034,7 @@ function SessionBlockSettings() {
           key === "targetMinutes"
             ? 40
             : key === "restMinutes"
-            ? 20
+            ? 10
             : key === "minMinutes"
             ? 35
             : key === "maxMinutes"
@@ -1023,7 +1078,7 @@ function SessionBlockSettings() {
       max,
     );
     const rest = clampInt(
-      typeof draft.restMinutes === "number" ? draft.restMinutes : 20,
+      typeof draft.restMinutes === "number" ? draft.restMinutes : 10,
       1,
       60,
     );
@@ -1040,6 +1095,7 @@ function SessionBlockSettings() {
       maxMinutes: max,
       targetMinutes: target,
       restMinutes: rest,
+      restMode: draft.restMode,
       maxContinuousMinutes: maxCont,
     };
     saveSettings(cleanSettings);
@@ -1064,6 +1120,108 @@ function SessionBlockSettings() {
         </div>
       </div>
 
+      {/* Presets Rápidos */}
+      <div className="mt-4 space-y-1.5">
+        <span className="block text-[11px] font-semibold uppercase tracking-wider text-[color-mix(in_srgb,var(--ink)_55%,transparent)]">
+          Perfis rápidos de rotina
+        </span>
+        <div className="grid gap-2 sm:grid-cols-3">
+          {SESSION_PRESETS.map((p) => {
+            const active =
+              draft.targetMinutes === p.values.targetMinutes &&
+              draft.minMinutes === p.values.minMinutes &&
+              draft.maxMinutes === p.values.maxMinutes &&
+              draft.restMode === p.values.restMode &&
+              (p.values.restMode === "proportional" ||
+                draft.restMinutes === p.values.restMinutes);
+            return (
+              <button
+                key={p.id}
+                type="button"
+                onClick={() => applyPreset(p.values)}
+                className={`rounded-[var(--radius-tag)] border px-3 py-2 text-left transition cursor-pointer ${
+                  active
+                    ? "border-[var(--signal)] bg-[var(--signal-soft)]"
+                    : "border-[var(--line)] bg-[var(--surface)] hover:border-[color-mix(in_srgb,var(--signal)_35%,var(--line))]"
+                }`}
+              >
+                <div className="text-xs font-semibold text-[var(--ink)]">
+                  {p.label}
+                </div>
+                <div className="text-[11px] text-[color-mix(in_srgb,var(--ink)_60%,transparent)]">
+                  {p.desc}
+                </div>
+              </button>
+            );
+          })}
+        </div>
+      </div>
+
+      {/* Modo de Descanso (Proporcional vs Fixo) */}
+      <div className="mt-4 rounded-[var(--radius-tag)] border border-[var(--line)] bg-[color-mix(in_srgb,var(--mist)_40%,var(--surface))] p-3.5 space-y-2.5">
+        <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2">
+          <div>
+            <span className="text-xs font-semibold uppercase tracking-wider text-[var(--ink)]">
+              Modo de Pausa entre Blocos
+            </span>
+            <p className="text-[11px] text-[color-mix(in_srgb,var(--ink)_65%,transparent)] mt-0.5">
+              {draft.restMode === "proportional"
+                ? "Ajusta o descanso automaticamente conforme a duração do bloco estudado."
+                : "Usa sempre o tempo fixo informado abaixo após cada bloco."}
+            </p>
+          </div>
+          <div className="inline-flex rounded-lg border border-[var(--line)] bg-[var(--surface)] p-0.5 shrink-0 self-start sm:self-center">
+            <button
+              type="button"
+              onClick={() => {
+                setIsDirty(true);
+                setSavedMsg(null);
+                setDraft((prev) => ({ ...prev, restMode: "proportional" }));
+              }}
+              className={`rounded-md px-2.5 py-1 text-xs font-medium transition cursor-pointer ${
+                draft.restMode === "proportional"
+                  ? "bg-[var(--signal)] text-white shadow-2xs"
+                  : "text-[color-mix(in_srgb,var(--ink)_70%,transparent)] hover:text-[var(--ink)]"
+              }`}
+            >
+              Proporcional (Recomendado)
+            </button>
+            <button
+              type="button"
+              onClick={() => {
+                setIsDirty(true);
+                setSavedMsg(null);
+                setDraft((prev) => ({ ...prev, restMode: "fixed" }));
+              }}
+              className={`rounded-md px-2.5 py-1 text-xs font-medium transition cursor-pointer ${
+                draft.restMode === "fixed"
+                  ? "bg-[var(--signal)] text-white shadow-2xs"
+                  : "text-[color-mix(in_srgb,var(--ink)_70%,transparent)] hover:text-[var(--ink)]"
+              }`}
+            >
+              Fixo
+            </button>
+          </div>
+        </div>
+
+        {draft.restMode === "proportional" && (
+          <div className="flex flex-wrap gap-1.5 pt-0.5 text-[11px] text-[color-mix(in_srgb,var(--ink)_75%,transparent)]">
+            <span className="rounded-md bg-[var(--surface)] border border-[var(--line)] px-2 py-0.5">
+              ≤ 30 min → <strong>5 min</strong>
+            </span>
+            <span className="rounded-md bg-[var(--surface)] border border-[var(--line)] px-2 py-0.5">
+              31–45 min → <strong>10 min</strong>
+            </span>
+            <span className="rounded-md bg-[var(--surface)] border border-[var(--line)] px-2 py-0.5">
+              46–65 min → <strong>15 min</strong>
+            </span>
+            <span className="rounded-md bg-[var(--surface)] border border-[var(--line)] px-2 py-0.5">
+              &gt; 65 min / 90m fadiga → <strong>20 min</strong>
+            </span>
+          </div>
+        )}
+      </div>
+
       <div className="mt-4 grid gap-3 sm:grid-cols-2">
         <label className="block text-sm">
           <span className="font-medium opacity-80">Meta do bloco (min)</span>
@@ -1080,19 +1238,24 @@ function SessionBlockSettings() {
             Duração planejada para cada sessão de estudos.
           </span>
         </label>
-        <label className="block text-sm">
-          <span className="font-medium opacity-80">Descanso entre blocos (min)</span>
+        <label className={`block text-sm ${draft.restMode === "proportional" ? "opacity-55" : ""}`}>
+          <span className="font-medium opacity-80">
+            Descanso fixo entre blocos (min)
+          </span>
           <input
             type="number"
             min={1}
             max={60}
-            className="input mt-1 w-full"
+            disabled={draft.restMode === "proportional"}
+            className="input mt-1 w-full disabled:cursor-not-allowed"
             value={draft.restMinutes}
             onChange={(e) => patch("restMinutes", e.target.value)}
             onBlur={() => handleBlur("restMinutes")}
           />
           <span className="mt-1 block text-[11px] text-[color-mix(in_srgb,var(--ink)_55%,transparent)]">
-            Pausa pós-bloco para restaurar a concentração.
+            {draft.restMode === "proportional"
+              ? "Calculado automaticamente no modo proporcional."
+              : "Pausa pós-bloco para restaurar a concentração."}
           </span>
         </label>
         <label className="block text-sm">
