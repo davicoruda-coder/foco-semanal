@@ -961,7 +961,7 @@ const SESSION_PRESETS: {
   },
   {
     id: "imersao",
-    label: "Imersão / Código",
+    label: "Imersão / Prática",
     desc: "Meta 50m · Pausa proporcional",
     values: {
       targetMinutes: 50,

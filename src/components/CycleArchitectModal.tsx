@@ -109,9 +109,9 @@ export function CycleArchitectModal({
       }));
     }
     return [
-      { name: "Português", difficulty: 3, exam_weight: 4, nature: "conceptual" },
-      { name: "Raciocínio Lógico", difficulty: 4, exam_weight: 4, nature: "practical" },
-      { name: "Direito Constitucional", difficulty: 3, exam_weight: 5, nature: "conceptual" },
+      { name: "Matéria Principal", difficulty: 3, exam_weight: 4, nature: "conceptual" },
+      { name: "Prática Aplicada", difficulty: 4, exam_weight: 4, nature: "practical" },
+      { name: "Revisão & Fundamentos", difficulty: 3, exam_weight: 5, nature: "conceptual" },
     ];
   });
 
@@ -490,10 +490,10 @@ export function CycleArchitectModal({
             <div className="space-y-4">
               <div className="space-y-1.5">
                 <p className="text-xs font-semibold text-[var(--ink)]">
-                  Quais disciplinas você precisa estudar neste ciclo?
+                  Quais matérias ou frentes você precisa estudar neste ciclo?
                 </p>
                 <p className="text-xs text-[color-mix(in_srgb,var(--ink)_65%,transparent)]">
-                  Adicione ou remova disciplinas da sua rotina atual. O recomendável para concursos e faculdade é entre 4 e 8 matérias ativas no ciclo.
+                  Adicione ou remova itens da sua rotina atual. O recomendável para manter ritmo e constância é ter entre 4 e 8 frentes ativas no ciclo.
                 </p>
               </div>
 
@@ -501,7 +501,7 @@ export function CycleArchitectModal({
               <div className="flex items-center gap-2">
                 <input
                   type="text"
-                  placeholder="Nome da disciplina (ex: Português, RLM, Direito...)"
+                  placeholder="Nome da matéria ou frente de estudo..."
                   value={newSubjectName}
                   onChange={(e) => setNewSubjectName(e.target.value)}
                   onKeyDown={(e) => {
@@ -568,7 +568,7 @@ export function CycleArchitectModal({
                     <div className="flex items-center justify-between">
                       <span className="font-bold text-xs sm:text-sm text-[var(--ink)]">{sub.name}</span>
                       <span className="text-[11px] font-semibold text-[var(--signal)]">
-                        {sub.nature === "conceptual" ? "📖 Teórica/Densa" : sub.nature === "practical" ? "💻 Prática/Problemas" : "⚖️ Mista"}
+                        {sub.nature === "conceptual" ? "📖 Teórica/Densa" : sub.nature === "practical" ? "🛠️ Prática/Execução" : "⚖️ Mista"}
                       </span>
                     </div>
 
@@ -591,18 +591,18 @@ export function CycleArchitectModal({
                         </select>
                       </div>
 
-                      {/* Peso no Edital / Relevância */}
+                      {/* Prioridade / Importância */}
                       <div className="space-y-1">
                         <label className="text-[10px] uppercase font-bold tracking-wider text-[color-mix(in_srgb,var(--ink)_55%,transparent)]">
-                          Peso no Edital / Meta
+                          Prioridade / Importância
                         </label>
                         <select
                           value={sub.exam_weight}
                           onChange={(e) => updateAssessment(idx, "exam_weight", Number(e.target.value))}
                           className="w-full p-1.5 rounded-lg border border-[var(--line)] bg-[var(--surface)] text-[var(--ink)] text-xs"
                         >
-                          <option value={1}>1 - Baixo / Complementar</option>
-                          <option value={2}>2 - Médio-baixo</option>
+                          <option value={1}>1 - Baixa / Complementar</option>
+                          <option value={2}>2 - Média-baixa</option>
                           <option value={3}>3 - Importante</option>
                           <option value={4}>4 - Muito importante</option>
                           <option value={5}>5 - Prioridade máxima</option>
@@ -619,9 +619,9 @@ export function CycleArchitectModal({
                           onChange={(e) => updateAssessment(idx, "nature", e.target.value as SubjectNature)}
                           className="w-full p-1.5 rounded-lg border border-[var(--line)] bg-[var(--surface)] text-[var(--ink)] text-xs"
                         >
-                          <option value="conceptual">Conceitual (Leitura/Teoria)</option>
-                          <option value="practical">Prática (Código/Problemas)</option>
-                          <option value="mixed">Mista (Teoria + Questões)</option>
+                          <option value="conceptual">Conceitual (Leitura / Teoria)</option>
+                          <option value="practical">Prática (Execução / Exercícios)</option>
+                          <option value="mixed">Mista (Teoria + Prática)</option>
                         </select>
                       </div>
                     </div>
@@ -648,17 +648,17 @@ export function CycleArchitectModal({
                   {
                     id: "iniciante_teoria",
                     title: "Construção de Base",
-                    desc: "Primeiro contato com a matéria, foco em teoria e entendimento inicial.",
+                    desc: "Primeiro contato com o conteúdo, foco em fundamentos e compreensão inicial.",
                   },
                   {
                     id: "intermediario_exercicios",
                     title: "Intermediário & Prática",
-                    desc: "Teoria consolidada, foco em fixação por exercícios e resolução de questões.",
+                    desc: "Base consolidada, foco em aplicação prática, exercícios e fixação.",
                   },
                   {
                     id: "reta_final_revisao",
-                    title: "Reta Final & Simulados",
-                    desc: "Prévia de prova próxima, foco em flashcards, simulados e rotação rápida.",
+                    title: "Reta Final & Consolidação",
+                    desc: "Foco em consolidação máxima, revisão ativa, flashcards e rotação rápida.",
                   },
                 ].map((ph) => {
                   const isSelected = studyPhase === ph.id;
@@ -689,7 +689,7 @@ export function CycleArchitectModal({
                 </label>
                 <input
                   type="text"
-                  placeholder="Ex: 'Quero focar em programação aos sábados' ou 'Dificuldade extrema em RLM'..."
+                  placeholder="Ex: 'Quero focar nas matérias práticas aos sábados' ou 'Dar atenção extra ao tema principal'..."
                   value={userNotes}
                   onChange={(e) => setUserNotes(e.target.value)}
                   className="input text-xs sm:text-sm w-full"
@@ -798,7 +798,7 @@ export function CycleArchitectModal({
                             {sub.name}
                           </span>
                           <span className="text-[10px] font-semibold px-2 py-0.5 rounded-full bg-[var(--mist)] text-[color-mix(in_srgb,var(--ink)_75%,transparent)]">
-                            {sub.nature === "conceptual" ? "📖 Teórica" : sub.nature === "practical" ? "💻 Prática" : "⚖️ Mista"}
+                            {sub.nature === "conceptual" ? "📖 Teórica" : sub.nature === "practical" ? "🛠️ Prática" : "⚖️ Mista"}
                           </span>
                         </div>
                         <p className="text-[11px] text-[color-mix(in_srgb,var(--ink)_60%,transparent)] leading-relaxed italic">

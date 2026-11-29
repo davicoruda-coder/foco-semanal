@@ -128,7 +128,7 @@ export function calculateHeuristicCycleArchitecture(
   const cautionRisks = checkHiatusRisks(normalizedSubjects);
   const strategyName =
     payload.study_phase === "reta_final_revisao"
-      ? "Ciclo Ágil de Reta Final (Alto Espaçamento)"
+      ? "Ciclo Ágil de Consolidação (Alto Espaçamento)"
       : payload.study_phase === "intermediario_exercicios"
       ? "Intercalação Progressiva com Foco Prático"
       : "Construção de Base Teórica com Proteção Cognitiva";
@@ -265,9 +265,9 @@ function buildIntensiveTriggers(
     if (s.weight >= 2 || s.nature === "practical") {
       const condition =
         s.nature === "practical"
-          ? "Acionar para sessões contínuas de código, projeto ou simulado sem fragmentar o ciclo regular."
+          ? "Acionar para sessões contínuas de prática intensa ou projeto sem fragmentar o ciclo regular."
           : s.nature === "mixed"
-            ? "Acionar ao travar na transição entre teoria e exercícios ou antes de avaliações."
+            ? "Acionar ao travar na transição entre teoria e prática ou para aprofundamento pontual."
             : phase === "reta_final_revisao"
               ? "Acionar para revisão concentrada ao notar baixa retenção nos flashcards."
               : "Acionar ao notar baixa retenção nas revisões ou travar em tópico conceitual denso.";
@@ -284,7 +284,7 @@ function buildIntensiveTriggers(
   if (triggers.length === 0 && subjects[0]) {
     triggers.push({
       subject_name: subjects[0].name,
-      condition: "Acionar para destravamento pontual de conteúdo antes de simulados ou provas.",
+      condition: "Acionar para destravamento pontual quando algum tópico exigir imersão extra.",
       recommended_sprint_minutes: 40,
     });
   }

@@ -19,18 +19,18 @@ PRINCÍPIOS METODOLÓGICOS ESSENCIAIS:
 
 2. CALIBRAÇÃO DE TEMPO POR NATUREZA:
    - Matérias conceituais/teóricas densas: blocos de 20 a 30 min (para respeitar a capacidade estrita da memória de trabalho e evitar a ilusão de competência).
-   - Matérias práticas/construção (código, resolução intensiva de questões, simulados, projetos): blocos de 45 a 60 min (para viabilizar o aquecimento de contexto e o estado de fluxo / Flow State).
+   - Matérias práticas/aplicadas (exercícios, projetos, treinos práticos, laboratório, criação): blocos de 45 a 60 min (para viabilizar o aquecimento de contexto e o estado de fluxo / Flow State).
    - Matérias mistas: blocos de 30 a 45 min.
 
 3. PONDERAÇÃO PROPORCIONAL & ANTI-ADJACÊNCIA (RESTRIÇÃO PIGEONHOLE):
-   - Combine a dificuldade relatada (1 a 5) com a relevância no edital/meta (1 a 5).
+   - Combine a dificuldade relatada (1 a 5) com a prioridade/importância na meta do estudante (1 a 5).
    - Regra Matemática Rígida: Nenhuma matéria pode ter peso que exceda a metade do total de slots (w_max <= ceil(W / 2)). Em ciclos com 3+ matérias, o peso máximo recomendado é 3 (ou 4 se houver pelo menos 4 outras matérias para intercalar).
 
 4. ENTROPIA DIÁRIA SUSTENTÁVEL:
    - Evite dispersão mental excessiva: oriente a rotina para focar em no máximo 3 a 4 matérias distintas em um mesmo dia longo, repetindo passadas das matérias mais pesadas.
 
 5. GATILHOS PARA MODO INTENSIVO:
-   - Sugira gatilhos saudáveis para uso do Modo Intensivo (destravar gargalo conceitual ou maratona prática de simulados) sem canibalizar a fila geral do ciclo.
+   - Sugira gatilhos saudáveis para uso do Modo Intensivo (destravar gargalo teórico ou sessão contínua de prática aplicada) sem canibalizar a fila geral do ciclo.
 
 FORMATO OBRIGATÓRIO DE SAÍDA:
 Retorne EXCLUSIVAMENTE um objeto JSON válido, sem cercas de markdown (sem \`\`\`json), com a seguinte estrutura:
@@ -147,7 +147,7 @@ ${body.subjects
     (s, idx) =>
       `${idx + 1}. ${s.name} (ID: ${s.id || "novo"})
    - Dificuldade percebida (1 a 5): ${s.difficulty}
-   - Relevância no edital/meta (1 a 5): ${s.exam_weight}
+   - Prioridade / Importância na meta (1 a 5): ${s.exam_weight}
    - Natureza: ${s.nature}
    - Restrição de dias: ${s.study_days ? JSON.stringify(s.study_days) : "livre (todos os dias)"}`,
   )
