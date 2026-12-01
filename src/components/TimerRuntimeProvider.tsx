@@ -276,6 +276,16 @@ function liveSeconds(r: TimerRuntime | undefined, fallbackMinutes: number): numb
   return Math.max(0, r.secondsLeft);
 }
 
+function preserveTimerMeta(
+  r: TimerRuntime | undefined,
+): Pick<TimerRuntime, "customMinutes" | "isExtension" | "extensionMinutes"> {
+  if (!r) return {};
+  return {
+    ...(typeof r.customMinutes === "number" ? { customMinutes: r.customMinutes } : {}),
+    ...(r.isExtension ? { isExtension: true, extensionMinutes: r.extensionMinutes } : {}),
+  };
+}
+
 function sameRuntime(
   a: Record<string, TimerRuntime>,
   b: Record<string, TimerRuntime>,
@@ -291,7 +301,10 @@ function sameRuntime(
       x.secondsLeft !== y.secondsLeft ||
       x.running !== y.running ||
       x.endsAt !== y.endsAt ||
-      x.startedAt !== y.startedAt
+      x.startedAt !== y.startedAt ||
+      x.customMinutes !== y.customMinutes ||
+      x.isExtension !== y.isExtension ||
+      x.extensionMinutes !== y.extensionMinutes
     ) {
       return false;
     }
@@ -687,9 +700,9 @@ export function TimerRuntimeProvider({ children }: { children: ReactNode }) {
           continue;
         }
 
-        // Se o tempo da matéria foi alterado nas configurações e o timer não está rodando,
-        // sincroniza imediatamente com a nova duração definida.
-        if (minutesChanged && !existing.running) {
+        // Se o tempo da matéria foi alterado nas configurações e o timer não está rodando
+        // (e não está em sessão customizada como Modo Intensivo), sincroniza imediatamente.
+        if (minutesChanged && !existing.running && existing.customMinutes == null) {
           next[key] = {
             secondsLeft: full,
             running: false,
@@ -701,7 +714,7 @@ export function TimerRuntimeProvider({ children }: { children: ReactNode }) {
         }
 
         if (existing.running && existing.endsAt) {
-          const left = liveSeconds(existing, minutes);
+          const left = liveSeconds(existing, existing.customMinutes ?? minutes);
           // Expirado: não “roubar” o running — senão o Ok automático não dispara.
           next[key] =
             left <= 0
@@ -717,24 +730,36 @@ export function TimerRuntimeProvider({ children }: { children: ReactNode }) {
             running: false,
             endsAt: null,
             startedAt: null,
+            ...preserveTimerMeta(existing),
           };
           continue;
         }
 
-        // Nunca rodou → sincroniza com a definição.
+        // Nunca rodou → sincroniza com a definição (preservando customMinutes se houver).
         if (!existing.startedAt) {
-          next[key] = {
-            secondsLeft: full,
-            running: false,
-            endsAt: null,
-            startedAt: null,
-          };
+          if (typeof existing.customMinutes === "number" && existing.customMinutes >= 1) {
+            next[key] = {
+              secondsLeft: existing.secondsLeft,
+              running: false,
+              endsAt: null,
+              startedAt: null,
+              customMinutes: existing.customMinutes,
+            };
+          } else {
+            next[key] = {
+              secondsLeft: full,
+              running: false,
+              endsAt: null,
+              startedAt: null,
+            };
+          }
         } else {
           next[key] = {
             secondsLeft: Math.max(0, existing.secondsLeft),
             running: false,
             endsAt: null,
             startedAt: existing.startedAt,
+            ...preserveTimerMeta(existing),
           };
         }
       }
@@ -1483,13 +1508,14 @@ export function TimerRuntimeProvider({ children }: { children: ReactNode }) {
         if (!isSubjectTimerKey(id) || !r.running) continue;
         const sid = subjectIdFromKey(id);
         const sub = subjects.find((s) => s.id === sid);
-        const minutes = Math.max(1, sub?.study_minutes ?? 25);
+        const minutes = r.customMinutes ?? Math.max(1, sub?.study_minutes ?? 25);
         const left = liveSeconds(r, minutes);
         next[id] = {
           secondsLeft: left,
           running: false,
           endsAt: null,
           startedAt: r.startedAt,
+          ...preserveTimerMeta(r),
         };
         paused.push(id);
       }
@@ -1510,7 +1536,7 @@ export function TimerRuntimeProvider({ children }: { children: ReactNode }) {
         if (!r || r.running) continue;
         const sid = subjectIdFromKey(id);
         const sub = subjects.find((s) => s.id === sid);
-        const minutes = Math.max(1, sub?.study_minutes ?? 25);
+        const minutes = r.customMinutes ?? Math.max(1, sub?.study_minutes ?? 25);
         const left = liveSeconds(r, minutes);
         if (left <= 0) continue;
         next[id] = {
@@ -1518,6 +1544,7 @@ export function TimerRuntimeProvider({ children }: { children: ReactNode }) {
           running: true,
           endsAt: Date.now() + left * 1000,
           startedAt: r.startedAt ?? new Date().toISOString(),
+          ...preserveTimerMeta(r),
         };
         changed = true;
       }
@@ -1759,11 +1786,11 @@ export function TimerRuntimeProvider({ children }: { children: ReactNode }) {
         return;
       }
 
-      const minutes = Math.max(1, sub.study_minutes ?? 25);
+      const defaultMinutes = Math.max(1, sub.study_minutes ?? 25);
       const currentRuntime =
         runtimeRef.current[key] ??
         ({
-          secondsLeft: minutes * 60,
+          secondsLeft: defaultMinutes * 60,
           running: false,
           endsAt: null,
           startedAt: null,
@@ -1793,18 +1820,20 @@ export function TimerRuntimeProvider({ children }: { children: ReactNode }) {
       }
 
       setRuntime((prev) => {
+        const prevEntry = prev[key];
+        const effectiveMinutes = prevEntry?.customMinutes ?? defaultMinutes;
         const current =
-          prev[key] ??
+          prevEntry ??
           ({
-            secondsLeft: minutes * 60,
+            secondsLeft: effectiveMinutes * 60,
             running: false,
             endsAt: null,
             startedAt: null,
           } satisfies TimerRuntime);
 
-        const left = liveSeconds(current, minutes);
+        const left = liveSeconds(current, effectiveMinutes);
         if (left <= 0 && !current.running) {
-          const full = minutes * 60;
+          const full = effectiveMinutes * 60;
           doneRef.current[key] = false;
           showFlash(key, "play");
           // Um de cada vez: pausa outras matérias em play
@@ -1813,13 +1842,14 @@ export function TimerRuntimeProvider({ children }: { children: ReactNode }) {
             if (!isSubjectTimerKey(id) || id === key || !r.running) continue;
             const otherId = subjectIdFromKey(id);
             const other = subjects.find((s) => s.id === otherId);
-            const otherMin = Math.max(1, other?.study_minutes ?? 25);
+            const otherMin = r.customMinutes ?? Math.max(1, other?.study_minutes ?? 25);
             const otherLeft = liveSeconds(r, otherMin);
             next[id] = {
               secondsLeft: otherLeft,
               running: false,
               endsAt: null,
               startedAt: r.startedAt,
+              ...preserveTimerMeta(r),
             };
           }
           next[key] = {
@@ -1827,6 +1857,9 @@ export function TimerRuntimeProvider({ children }: { children: ReactNode }) {
             running: true,
             endsAt: Date.now() + full * 1000,
             startedAt: new Date().toISOString(),
+            ...(typeof current.customMinutes === "number"
+              ? { customMinutes: current.customMinutes }
+              : {}),
           };
           const paused = pauseSidebarTimer(next);
           linkedPausedSubjectsRef.current =
@@ -1848,13 +1881,14 @@ export function TimerRuntimeProvider({ children }: { children: ReactNode }) {
             if (!isSubjectTimerKey(id) || id === key || !r.running) continue;
             const otherId = subjectIdFromKey(id);
             const other = subjects.find((s) => s.id === otherId);
-            const otherMin = Math.max(1, other?.study_minutes ?? 25);
+            const otherMin = r.customMinutes ?? Math.max(1, other?.study_minutes ?? 25);
             const otherLeft = liveSeconds(r, otherMin);
             next[id] = {
               secondsLeft: otherLeft,
               running: false,
               endsAt: null,
               startedAt: r.startedAt,
+              ...preserveTimerMeta(r),
             };
           }
           next[key] = {
@@ -1862,6 +1896,7 @@ export function TimerRuntimeProvider({ children }: { children: ReactNode }) {
             running: true,
             endsAt: Date.now() + left * 1000,
             startedAt: current.startedAt ?? new Date().toISOString(),
+            ...preserveTimerMeta(current),
           };
           linkedPausedSubjectsRef.current =
             linkedPausedSubjectsRef.current.filter((id) => id !== key);
@@ -1871,6 +1906,7 @@ export function TimerRuntimeProvider({ children }: { children: ReactNode }) {
             running: false,
             endsAt: null,
             startedAt: current.startedAt,
+            ...preserveTimerMeta(current),
           };
           linkedPausedSubjectsRef.current =
             linkedPausedSubjectsRef.current.filter((id) => id !== key);
@@ -1927,7 +1963,7 @@ export function TimerRuntimeProvider({ children }: { children: ReactNode }) {
 
       setRuntime((prev) => {
         const current = prev[key];
-        const currentLeft = liveSeconds(current, minutes);
+        const currentLeft = liveSeconds(current, current?.customMinutes ?? minutes);
         const newSecondsLeft = Math.max(0, currentLeft) + seconds;
 
         // Atualiza a referência de foco computado para não haver salto brusco no delta
@@ -1938,13 +1974,14 @@ export function TimerRuntimeProvider({ children }: { children: ReactNode }) {
           if (!isSubjectTimerKey(id) || id === key || !r.running) continue;
           const otherId = subjectIdFromKey(id);
           const other = subjects.find((s) => s.id === otherId);
-          const otherMin = Math.max(1, other?.study_minutes ?? 25);
+          const otherMin = r.customMinutes ?? Math.max(1, other?.study_minutes ?? 25);
           const otherLeft = liveSeconds(r, otherMin);
           next[id] = {
             secondsLeft: otherLeft,
             running: false,
             endsAt: null,
             startedAt: r.startedAt,
+            ...preserveTimerMeta(r),
           };
         }
 
@@ -1954,6 +1991,9 @@ export function TimerRuntimeProvider({ children }: { children: ReactNode }) {
           running: true,
           endsAt: Date.now() + newSecondsLeft * 1000,
           startedAt: current?.startedAt ?? new Date().toISOString(),
+          ...(typeof current?.customMinutes === "number"
+            ? { customMinutes: current.customMinutes }
+            : {}),
           isExtension: true,
           extensionMinutes: (current?.extensionMinutes ?? 0) + addedMin,
         };

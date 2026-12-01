@@ -270,9 +270,19 @@ export function StudyFlowProvider({ children }: { children: ReactNode }) {
     }
 
     const subjects = data.subjects ?? [];
-    const restored = saved.blockIds
+    const rawRestored = saved.blockIds
       .map((id) => subjects.find((s) => s.id === id))
       .filter((s): s is Subject => Boolean(s));
+    const perIntensiveMin =
+      saved.isIntensiveSession &&
+      saved.intensiveDurationMinutes &&
+      rawRestored.length > 0
+        ? Math.max(1, Math.floor(saved.intensiveDurationMinutes / rawRestored.length))
+        : null;
+    const restored =
+      perIntensiveMin != null
+        ? rawRestored.map((s) => ({ ...s, study_minutes: perIntensiveMin }))
+        : rawRestored;
 
     if (
       restored.length === 0 &&
