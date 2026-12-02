@@ -12,6 +12,7 @@ import {
   Play,
   RotateCcw,
   SkipForward,
+  Target,
   Trophy,
   X,
   Zap,
@@ -22,6 +23,8 @@ import { AutoGrowTextarea } from "@/components/AutoGrowTextarea";
 import { useApp } from "@/components/AppProvider";
 import { useStudyFlow } from "@/components/StudyFlowProvider";
 import { useTimerRuntime } from "@/components/TimerRuntimeProvider";
+import { dateKey, getDay, loadFocusDisplaySnapshot } from "@/lib/focus-log";
+import { formatGoalMinutes, getDayGoalMinutes } from "@/lib/session-block";
 import type { RotationItem, Subject, SubjectResource } from "@/lib/types";
 import {
   isExclusiveSoloDay,
@@ -448,6 +451,11 @@ export function StudySessionChrome() {
   const flow = useStudyFlow();
   const { data, upsertSubject } = useApp();
   const [notesDraft, setNotesDraft] = useState("");
+  const todayGoalMinutes = getDayGoalMinutes(flow.settings, todayIndex());
+  const todayGoalReached =
+    flow.phase === "block_done" &&
+    todayGoalMinutes > 0 &&
+    getDay(loadFocusDisplaySnapshot(), dateKey()).seconds >= todayGoalMinutes * 60;
 
   const notesSubject = useMemo(() => {
     if (flow.block.length === 0) return null;
@@ -649,6 +657,17 @@ export function StudySessionChrome() {
                 Excelente rendimento no bloco. Hora de fazer uma pausa ou seguir no ritmo!
               </p>
             </div>
+          </div>
+        )}
+
+        {todayGoalReached && (
+          <div className="mt-3.5 flex items-start gap-3 rounded-[var(--radius-tag)] border border-amber-500/30 bg-amber-500/10 dark:bg-amber-950/35 p-3">
+            <span className="grid size-7 shrink-0 place-items-center rounded-lg bg-amber-500/20 text-amber-700 dark:text-amber-300">
+              <Target size={15} strokeWidth={2.2} />
+            </span>
+            <p className="text-xs font-medium text-amber-950 dark:text-amber-200 leading-relaxed">
+              Orçamento de hoje atingido (<strong>{formatGoalMinutes(todayGoalMinutes)}</strong>). Bom momento para encerrar e consolidar — ou continue se preferir.
+            </p>
           </div>
         )}
 

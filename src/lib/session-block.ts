@@ -23,7 +23,13 @@ export type BlockRangeSettings = {
   customSubjectCount?: number;
   /** Minutos por matéria quando blockMode === "custom_count". */
   customMinutesPerSubject?: number;
+  /** Ativa orçamento diário opcional de horas por dia da semana (referência e teto suave). */
+  dailyGoalEnabled?: boolean;
+  /** Orçamento diário em minutos para cada dia da semana [Seg..Dom]. 0 = descanso. */
+  dailyGoalMinutes?: number[];
 };
+
+export const DEFAULT_DAILY_GOAL_MINUTES = [240, 240, 240, 240, 240, 180, 0];
 
 export const DEFAULT_BLOCK_RANGE: BlockRangeSettings = {
   targetMinutes: 40,
@@ -35,6 +41,8 @@ export const DEFAULT_BLOCK_RANGE: BlockRangeSettings = {
   blockMode: "range",
   customSubjectCount: 2,
   customMinutesPerSubject: 20,
+  dailyGoalEnabled: false,
+  dailyGoalMinutes: [...DEFAULT_DAILY_GOAL_MINUTES],
 };
 
 const RANGE_KEY = "foco_semanal_block_range_v1";
@@ -68,6 +76,14 @@ export function computeRestMinutes(
   return 5;
 }
 
+function normalizeDailyGoals(
+  raw: number[] | undefined,
+  fallback: number[],
+): number[] {
+  const src = Array.isArray(raw) && raw.length === 7 ? raw : fallback;
+  return Array.from({ length: 7 }, (_, i) => clampInt(src[i] ?? 0, 0, 960));
+}
+
 function normalizeBlockRange(
   raw: Partial<BlockRangeSettings>,
   base: BlockRangeSettings,
@@ -92,6 +108,13 @@ function normalizeBlockRange(
     blockMode === "custom_count"
       ? clampInt(customSubjectCount * customMinutesPerSubject, 5, 720)
       : clampInt(raw.targetMinutes ?? base.targetMinutes, min, max);
+  const dailyGoalEnabled = Boolean(
+    raw.dailyGoalEnabled ?? base.dailyGoalEnabled ?? false,
+  );
+  const dailyGoalMinutes = normalizeDailyGoals(
+    raw.dailyGoalMinutes,
+    base.dailyGoalMinutes ?? DEFAULT_DAILY_GOAL_MINUTES,
+  );
 
   return {
     targetMinutes,
@@ -106,7 +129,32 @@ function normalizeBlockRange(
     blockMode,
     customSubjectCount,
     customMinutesPerSubject,
+    dailyGoalEnabled,
+    dailyGoalMinutes,
   };
+}
+
+/** Retorna a meta/orçamento do dia em minutos (0 se desativado ou dia de descanso). */
+export function getDayGoalMinutes(
+  settings: Pick<BlockRangeSettings, "dailyGoalEnabled" | "dailyGoalMinutes">,
+  dayIndex: number,
+): number {
+  if (!settings.dailyGoalEnabled) return 0;
+  const list = settings.dailyGoalMinutes;
+  if (!Array.isArray(list) || dayIndex < 0 || dayIndex > 6) return 0;
+  return clampInt(list[dayIndex] ?? 0, 0, 960);
+}
+
+/** Formata minutos de orçamento diário de forma amigável em horas decimais (ex.: 4h, 4,5h). */
+export function formatGoalMinutes(minutes: number): string {
+  if (minutes <= 0) return "Descanso";
+  if (minutes % 60 === 0) return `${minutes / 60}h`;
+  if (minutes % 30 === 0) {
+    return `${(minutes / 60).toFixed(1).replace(".", ",")}h`;
+  }
+  const h = Math.floor(minutes / 60);
+  const m = minutes % 60;
+  return h > 0 ? `${h}h ${m}m` : `${m}m`;
 }
 
 export function readBlockRange(

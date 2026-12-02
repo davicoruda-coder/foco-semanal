@@ -110,9 +110,11 @@ export function CycleArchitectModal({
   const [error, setError] = useState<string | null>(null);
 
   // 1. Orçamento diário (em minutos)
-  const [dailyBudgets, setDailyBudgets] = useState<number[]>([
-    120, 120, 120, 120, 120, 180, 0,
-  ]);
+  const [dailyBudgets, setDailyBudgets] = useState<number[]>(() =>
+    flowSettings.dailyGoalEnabled && flowSettings.dailyGoalMinutes?.length === 7
+      ? [...flowSettings.dailyGoalMinutes]
+      : [120, 120, 120, 120, 120, 180, 0],
+  );
 
   // 2. Catálogo de matérias para assessment
   const [subjectInputs, setSubjectInputs] = useState<SubjectAssessmentInput[]>(() => {
@@ -149,6 +151,9 @@ export function CycleArchitectModal({
   const [verdictLoading, setVerdictLoading] = useState(false);
   const [interleaveOrder, setInterleaveOrder] = useState(true);
   const [syncBlockRange, setSyncBlockRange] = useState(true);
+  const [saveDailyBudgetGoal, setSaveDailyBudgetGoal] = useState(() =>
+    Boolean(flowSettings.dailyGoalEnabled),
+  );
 
   // 5. Horas semanais e métricas ao vivo (unconditionally declared at top level)
   const totalWeeklyHours = useMemo(() => {
@@ -399,23 +404,34 @@ export function CycleArchitectModal({
       };
     });
 
-    if (syncBlockRange) {
-      const minsList = subjectsToApply.map((s) => s.study_minutes);
-      const minBlock = Math.min(...minsList);
-      const maxBlock = Math.max(...minsList);
-      const nextMin = clampInt(minBlock, 15, 60);
-      const nextMax = clampInt(Math.max(50, maxBlock), nextMin, 120);
-      const nextTarget = clampInt(
-        livePreviewStats.averageBlockMinutes,
-        nextMin,
-        nextMax,
-      );
-      saveFlowSettings({
-        ...flowSettings,
-        minMinutes: nextMin,
-        maxMinutes: nextMax,
-        targetMinutes: nextTarget,
-      });
+    if (syncBlockRange || saveDailyBudgetGoal) {
+      let nextSettings = { ...flowSettings };
+      if (syncBlockRange) {
+        const minsList = subjectsToApply.map((s) => s.study_minutes);
+        const minBlock = Math.min(...minsList);
+        const maxBlock = Math.max(...minsList);
+        const nextMin = clampInt(minBlock, 15, 60);
+        const nextMax = clampInt(Math.max(50, maxBlock), nextMin, 120);
+        const nextTarget = clampInt(
+          livePreviewStats.averageBlockMinutes,
+          nextMin,
+          nextMax,
+        );
+        nextSettings = {
+          ...nextSettings,
+          minMinutes: nextMin,
+          maxMinutes: nextMax,
+          targetMinutes: nextTarget,
+        };
+      }
+      if (saveDailyBudgetGoal) {
+        nextSettings = {
+          ...nextSettings,
+          dailyGoalEnabled: true,
+          dailyGoalMinutes: [...dailyBudgets],
+        };
+      }
+      saveFlowSettings(nextSettings);
     }
 
     const cloudSaved = await flushCloudSave();
@@ -1101,6 +1117,23 @@ export function CycleArchitectModal({
                     </span>
                     <p className="text-[11px] text-[color-mix(in_srgb,var(--ink)_60%,transparent)]">
                       Ajusta os Ajustes de bloco automaticamente para evitar junções forçadas ou cortes de tempo.
+                    </p>
+                  </div>
+                </label>
+
+                <label className="flex items-start gap-2.5 cursor-pointer select-none">
+                  <input
+                    type="checkbox"
+                    checked={saveDailyBudgetGoal}
+                    onChange={(e) => setSaveDailyBudgetGoal(e.target.checked)}
+                    className="mt-0.5 accent-[var(--signal)] cursor-pointer"
+                  />
+                  <div>
+                    <span className="font-semibold text-[var(--ink)]">
+                      Salvar horas diárias (Seg–Dom) como Orçamento Diário em Ajustes
+                    </span>
+                    <p className="text-[11px] text-[color-mix(in_srgb,var(--ink)_60%,transparent)]">
+                      Exibe referência de progresso no Hoje e comparativo Planejado × Realizado nas Métricas (sem travar o estudo).
                     </p>
                   </div>
                 </label>

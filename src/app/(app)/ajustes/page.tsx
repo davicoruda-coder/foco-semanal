@@ -23,6 +23,7 @@ import {
   CheckCircle2,
   Play,
   SunMoon,
+  Target,
   Trash2,
   Trophy,
   Upload,
@@ -68,11 +69,13 @@ import { MIN_PASSWORD_LENGTH, isValidNewPassword, newPasswordHint } from "@/lib/
 import {
   clampInt,
   computeRestMinutes,
+  DEFAULT_DAILY_GOAL_MINUTES,
+  formatGoalMinutes,
   type BlockMode,
   type BlockRangeSettings,
   type RestMode,
 } from "@/lib/session-block";
-import type { ThemePref } from "@/lib/types";
+import { DAYS, type ThemePref } from "@/lib/types";
 
 const OPTIONS: { value: ThemePref; label: string; icon: typeof Sun }[] = [
   { value: "light", label: "Claro", icon: Sun },
@@ -552,6 +555,7 @@ export default function AjustesPage() {
         <div className="mt-6 space-y-4">
           <ModulosSettings />
           <SessionBlockSettings />
+          <DailyGoalSettings />
 
           {/* Guia Rápido & Tutorial */}
           <div className="surface mt-6 flex flex-col sm:flex-row sm:items-center justify-between gap-4 p-4 md:p-5 rounded-[var(--radius)] border-[var(--line)]">
@@ -1166,6 +1170,8 @@ function SessionBlockSettings() {
       blockMode: draft.blockMode,
       customSubjectCount,
       customMinutesPerSubject,
+      dailyGoalEnabled: settings.dailyGoalEnabled,
+      dailyGoalMinutes: settings.dailyGoalMinutes,
     };
     saveSettings(cleanSettings);
     setDraft(toSessionDraft(cleanSettings));
@@ -1512,6 +1518,215 @@ function SessionBlockSettings() {
         </button>
         {savedMsg && <p className="text-xs font-medium text-[var(--ok)]">{savedMsg}</p>}
       </div>
+    </section>
+  );
+}
+
+function minutesToHoursInput(minutes: number): string {
+  const h = minutes / 60;
+  if (Number.isInteger(h)) return String(h);
+  return h.toFixed(1).replace(".", ",");
+}
+
+function parseHoursInputToMinutes(raw: string): number {
+  const normalized = raw.trim().replace(",", ".");
+  if (!normalized) return 0;
+  const num = Number(normalized);
+  if (!Number.isFinite(num) || num <= 0) return 0;
+  return clampInt(Math.round(num * 60), 0, 960);
+}
+
+function DailyGoalSettings() {
+  const { settings, saveSettings } = useStudyFlow();
+  const baseMinutes =
+    settings.dailyGoalMinutes && settings.dailyGoalMinutes.length === 7
+      ? settings.dailyGoalMinutes
+      : DEFAULT_DAILY_GOAL_MINUTES;
+
+  const [hoursDraft, setHoursDraft] = useState<string[]>(() =>
+    baseMinutes.map(minutesToHoursInput),
+  );
+  const [isDirty, setIsDirty] = useState(false);
+  const [savedMsg, setSavedMsg] = useState<string | null>(null);
+
+  useEffect(() => {
+    if (!isDirty) {
+      const next =
+        settings.dailyGoalMinutes && settings.dailyGoalMinutes.length === 7
+          ? settings.dailyGoalMinutes
+          : DEFAULT_DAILY_GOAL_MINUTES;
+      setHoursDraft(next.map(minutesToHoursInput));
+    }
+  }, [settings.dailyGoalMinutes, isDirty]);
+
+  const enabled = Boolean(settings.dailyGoalEnabled);
+  const draftMinutes = hoursDraft.map(parseHoursInputToMinutes);
+  const weeklyMinutes = draftMinutes.reduce((a, b) => a + b, 0);
+
+  function toggleEnabled() {
+    const nextEnabled = !enabled;
+    const currentMins = isDirty ? draftMinutes : baseMinutes;
+    saveSettings({
+      ...settings,
+      dailyGoalEnabled: nextEnabled,
+      dailyGoalMinutes: currentMins,
+    });
+    setIsDirty(false);
+    setSavedMsg(nextEnabled ? "Orçamento diário ativado." : "Orçamento diário desativado.");
+  }
+
+  function stepDay(idx: number, deltaMinutes: number) {
+    setIsDirty(true);
+    setSavedMsg(null);
+    setHoursDraft((prev) =>
+      prev.map((val, i) => {
+        if (i !== idx) return val;
+        const cur = parseHoursInputToMinutes(val);
+        const next = clampInt(cur + deltaMinutes, 0, 960);
+        return minutesToHoursInput(next);
+      }),
+    );
+  }
+
+  function changeDayText(idx: number, value: string) {
+    // Permite digitar dígitos, vírgula ou ponto (ex.: "4", "4,5", "4.5")
+    if (!/^[0-9.,]*$/.test(value)) return;
+    setIsDirty(true);
+    setSavedMsg(null);
+    setHoursDraft((prev) => prev.map((v, i) => (i === idx ? value : v)));
+  }
+
+  function blurDay(idx: number) {
+    setHoursDraft((prev) =>
+      prev.map((v, i) =>
+        i === idx ? minutesToHoursInput(parseHoursInputToMinutes(v)) : v,
+      ),
+    );
+  }
+
+  function onSave() {
+    const cleanMinutes = hoursDraft.map(parseHoursInputToMinutes);
+    saveSettings({
+      ...settings,
+      dailyGoalEnabled: true,
+      dailyGoalMinutes: cleanMinutes,
+    });
+    setHoursDraft(cleanMinutes.map(minutesToHoursInput));
+    setIsDirty(false);
+    setSavedMsg("Orçamento diário salvo.");
+  }
+
+  return (
+    <section className="surface mt-4 p-4 md:p-5">
+      <div className="flex flex-wrap items-start justify-between gap-3">
+        <div className="flex items-start gap-2.5 min-w-0 flex-1">
+          <div className="grid size-9 shrink-0 place-items-center rounded-xl bg-[var(--signal-soft)] text-[var(--signal)]">
+            <Target size={18} strokeWidth={2.2} />
+          </div>
+          <div className="min-w-0">
+            <div className="flex flex-wrap items-center gap-2">
+              <h2 className="font-display text-base font-semibold tracking-tight md:text-lg">
+                Orçamento Diário de Horas
+              </h2>
+              <span className="rounded-full border border-[var(--line)] bg-[var(--mist)] px-2 py-0.5 text-[10px] font-semibold uppercase tracking-wider text-[color-mix(in_srgb,var(--ink)_65%,transparent)]">
+                Opcional
+              </span>
+            </div>
+            <p className="mt-0.5 text-xs text-[color-mix(in_srgb,var(--ink)_75%,transparent)] sm:text-sm leading-relaxed">
+              Referência visual no Hoje e teto suave anti-excesso por dia da semana (nunca trava o cronômetro).
+            </p>
+          </div>
+        </div>
+
+        <button
+          type="button"
+          role="switch"
+          aria-checked={enabled}
+          aria-label="Ativar orçamento diário de horas"
+          onClick={toggleEnabled}
+          className={`relative inline-flex h-6 w-11 shrink-0 items-center rounded-full transition-colors cursor-pointer ${
+            enabled ? "bg-[var(--signal)]" : "bg-[color-mix(in_srgb,var(--ink)_22%,transparent)]"
+          }`}
+        >
+          <span
+            className={`inline-block size-4.5 rounded-full bg-white shadow transition-transform ${
+              enabled ? "translate-x-5.5" : "translate-x-1"
+            }`}
+          />
+        </button>
+      </div>
+
+      {enabled && (
+        <div className="mt-4 space-y-3">
+          <div className="grid grid-cols-2 gap-2 sm:grid-cols-4 lg:grid-cols-7">
+            {DAYS.map((dayName, idx) => {
+              const mins = draftMinutes[idx] ?? 0;
+              return (
+                <div
+                  key={dayName}
+                  className="rounded-[var(--radius-tag)] border border-[var(--line)] bg-[color-mix(in_srgb,var(--mist)_35%,var(--surface))] p-2.5 text-center space-y-1.5"
+                >
+                  <span className="block text-[11px] font-bold uppercase tracking-wider text-[color-mix(in_srgb,var(--ink)_60%,transparent)]">
+                    {dayName.slice(0, 3)}
+                  </span>
+                  <div className="flex items-center justify-center gap-1">
+                    <button
+                      type="button"
+                      onClick={() => stepDay(idx, -30)}
+                      aria-label={`Diminuir 0,5h em ${dayName}`}
+                      className="grid size-6 shrink-0 place-items-center rounded-md border border-[var(--line)] bg-[var(--surface)] text-xs font-bold text-[var(--ink)] hover:bg-[var(--mist)] cursor-pointer"
+                    >
+                      -
+                    </button>
+                    <input
+                      type="text"
+                      inputMode="decimal"
+                      aria-label={`Horas planejadas para ${dayName}`}
+                      value={hoursDraft[idx] ?? "0"}
+                      onChange={(e) => changeDayText(idx, e.target.value)}
+                      onBlur={() => blurDay(idx)}
+                      className="input h-7 w-12 px-1 text-center font-mono-num text-xs font-semibold"
+                    />
+                    <button
+                      type="button"
+                      onClick={() => stepDay(idx, 30)}
+                      aria-label={`Aumentar 0,5h em ${dayName}`}
+                      className="grid size-6 shrink-0 place-items-center rounded-md border border-[var(--line)] bg-[var(--surface)] text-xs font-bold text-[var(--ink)] hover:bg-[var(--mist)] cursor-pointer"
+                    >
+                      +
+                    </button>
+                  </div>
+                  <span className="block text-[11px] font-medium text-[color-mix(in_srgb,var(--ink)_60%,transparent)]">
+                    {formatGoalMinutes(mins)}
+                  </span>
+                </div>
+              );
+            })}
+          </div>
+
+          <div className="flex flex-wrap items-center justify-between gap-2 text-xs">
+            <span className="text-[color-mix(in_srgb,var(--ink)_70%,transparent)]">
+              Use horas decimais (ex.: <strong className="font-mono-num">4</strong>, <strong className="font-mono-num">4,5</strong> ou <strong className="font-mono-num">0</strong> para descanso).
+            </span>
+            <span className="font-semibold text-[var(--signal)]">
+              Total semanal: {formatGoalMinutes(weeklyMinutes)}
+            </span>
+          </div>
+
+          <div className="flex items-center gap-3 pt-1">
+            <button type="button" className="btn btn-primary btn-sm cursor-pointer" onClick={onSave}>
+              Salvar
+            </button>
+            {savedMsg && <p className="text-xs font-medium text-[var(--ok)]">{savedMsg}</p>}
+          </div>
+        </div>
+      )}
+
+      {!enabled && savedMsg && (
+        <p className="mt-2 text-xs font-medium text-[color-mix(in_srgb,var(--ink)_65%,transparent)]">
+          {savedMsg}
+        </p>
+      )}
     </section>
   );
 }

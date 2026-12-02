@@ -4,6 +4,7 @@ import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import Link from "next/link";
 import { Target } from "lucide-react";
 import { useApp } from "@/components/AppProvider";
+import { useStudyFlow } from "@/components/StudyFlowProvider";
 import { SIDEBAR_TIMER_ID, useTimerRuntime } from "@/components/TimerRuntimeProvider";
 import {
   dateKey,
@@ -12,7 +13,9 @@ import {
   loadFocusDisplaySnapshot,
   type FocusLog,
 } from "@/lib/focus-log";
+import { formatGoalMinutes, getDayGoalMinutes } from "@/lib/session-block";
 import { syncFocusLogWithCloud } from "@/lib/supabase/focus-sync";
+import { todayIndex } from "@/lib/utils";
 
 /** Mini-card "Foco hoje": total consolidado (pause/fim da matéria ou sync nuvem). */
 export function FocusTodayCard({
@@ -25,6 +28,7 @@ export function FocusTodayCard({
   embedded?: boolean;
 }) {
   const { user, cloud } = useApp();
+  const { settings } = useStudyFlow();
   const { runtime, subjectStopwatches, stopwatch } = useTimerRuntime();
   const [log, setLog] = useState<FocusLog>({ version: 1, days: {} });
   const [syncing, setSyncing] = useState(false);
@@ -99,11 +103,14 @@ export function FocusTodayCard({
 
   const today = getDay(log, dateKey());
   const max = Math.max(1, ...today.byHour);
-  // Barra só visual (densidade do dia), sem meta nem “X de Y sessões”.
-  const softFill = Math.min(
-    100,
-    Math.round((today.seconds / (2 * 60 * 60)) * 100),
-  );
+  const goalMinutes = getDayGoalMinutes(settings, todayIndex());
+  const goalSeconds = goalMinutes * 60;
+  const goalReached = goalSeconds > 0 && today.seconds >= goalSeconds;
+  // Sem orçamento configurado: barra visual com referência de 2h; com orçamento: escala pelo teto do dia.
+  const softFill =
+    goalSeconds > 0
+      ? Math.min(100, Math.round((today.seconds / goalSeconds) * 100))
+      : Math.min(100, Math.round((today.seconds / (2 * 60 * 60)) * 100));
 
   return (
     <Link
@@ -121,7 +128,7 @@ export function FocusTodayCard({
           <Target
             size={14}
             strokeWidth={2.25}
-            className="text-[var(--signal)]"
+            className={goalReached ? "text-[var(--ok)]" : "text-[var(--signal)]"}
             aria-hidden
           />
           <span>Foco hoje</span>
@@ -138,6 +145,11 @@ export function FocusTodayCard({
             : today.seconds === 0 && !tracking
               ? "—"
               : formatFocusDuration(today.seconds)}
+          {goalMinutes > 0 && (
+            <span className="ml-1 text-xs font-medium text-[color-mix(in_srgb,var(--ink)_50%,transparent)]">
+              / {formatGoalMinutes(goalMinutes)}
+            </span>
+          )}
         </p>
       </div>
       {!compact ? (
@@ -146,7 +158,9 @@ export function FocusTodayCard({
           aria-hidden
         >
           <div
-            className="h-full rounded-full bg-[var(--signal)] transition-[width] duration-500 ease-out"
+            className={`h-full rounded-full transition-[width] duration-500 ease-out ${
+              goalReached ? "bg-[var(--ok)]" : "bg-[var(--signal)]"
+            }`}
             style={{ width: `${softFill}%` }}
           />
         </div>
@@ -182,11 +196,25 @@ export function FocusTodayCard({
         </p>
       ) : today.seconds === 0 ? (
         <p className="mt-1.5 text-xs text-[color-mix(in_srgb,var(--ink)_45%,transparent)]">
-          ainda sem foco registrado
+          {goalMinutes > 0
+            ? `orçamento de hoje: ${formatGoalMinutes(goalMinutes)}`
+            : "ainda sem foco registrado"}
         </p>
       ) : !compact ? (
-        <p className="mt-1.5 flex items-center justify-between text-xs font-medium text-[color-mix(in_srgb,var(--signal)_75%,var(--ink))] opacity-75 transition group-hover:opacity-100">
-          <span>Ver gráficos e histórico</span>
+        <p
+          className={`mt-1.5 flex items-center justify-between text-xs font-medium transition group-hover:opacity-100 ${
+            goalReached
+              ? "text-[var(--ok)] opacity-90"
+              : "text-[color-mix(in_srgb,var(--signal)_75%,var(--ink))] opacity-75"
+          }`}
+        >
+          <span>
+            {goalReached
+              ? `Teto de hoje atingido (${formatGoalMinutes(goalMinutes)})`
+              : goalMinutes > 0
+                ? `${softFill}% de ${formatGoalMinutes(goalMinutes)}`
+                : "Ver gráficos e histórico"}
+          </span>
           <span className="text-[11px] transition-transform duration-200 group-hover:translate-x-0.5">→</span>
         </p>
       ) : null}

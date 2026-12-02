@@ -21,10 +21,12 @@ import {
   RotateCcw,
   Search,
   Sparkles,
+  Target,
   X,
   Zap,
 } from "lucide-react";
 import { useApp } from "@/components/AppProvider";
+import { useStudyFlow } from "@/components/StudyFlowProvider";
 import { RevisaoProvider, useRevisao } from "@/components/revisao/RevisaoProvider";
 import { RevisaoStats } from "@/components/revisao/RevisaoStats";
 import { ReportConfigModal } from "@/components/estatisticas/ReportConfigModal";
@@ -63,6 +65,7 @@ import {
 import {
   syncFocusLogWithCloud,
 } from "@/lib/supabase/focus-sync";
+import { formatGoalMinutes, getDayGoalMinutes } from "@/lib/session-block";
 import { DAYS, type StudySession } from "@/lib/types";
 import { getSessionDateKey, readCycleRoundsForDate } from "@/lib/utils";
 
@@ -612,6 +615,7 @@ export default function EstatisticasPage() {
 
 function EstatisticasContent() {
   const { user, data } = useApp();
+  const { settings: flowSettings } = useStudyFlow();
   const { allFlashcards, flashcardsDoDia, stats: revisaoStats } = useRevisao();
   const { runtime, stopwatch, subjectStopwatches } = useTimerRuntime();
   const [range, setRange] = useState<Range>("semana");
@@ -1777,6 +1781,116 @@ function EstatisticasContent() {
               </p>
             </div>
           </section>
+
+          {/* Comparativo Planejado × Realizado (quando Orçamento Diário estiver ativado) */}
+          {flowSettings.dailyGoalEnabled && (() => {
+            const totalPlannedMins = Array.from({ length: 7 }, (_, i) =>
+              getDayGoalMinutes(flowSettings, i),
+            ).reduce((a, b) => a + b, 0);
+            const totalActualMins = Math.round(currentWeekTotal / 60);
+            const adherencePct =
+              totalPlannedMins > 0
+                ? Math.round((totalActualMins / totalPlannedMins) * 100)
+                : 0;
+            const todayKeyStr = dateKey();
+
+            return (
+              <section className="surface p-4 sm:p-5 shadow-xs space-y-3">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <div className="flex items-center gap-2">
+                    <span className="grid size-7 shrink-0 place-items-center rounded-lg bg-[var(--signal-soft)] text-[var(--signal)]">
+                      <Target size={15} strokeWidth={2.2} />
+                    </span>
+                    <div>
+                      <h3 className="text-xs font-semibold uppercase tracking-wider text-[var(--ink)]">
+                        Planejado × Realizado (Esta Semana)
+                      </h3>
+                      <p className="text-[11px] text-[color-mix(in_srgb,var(--ink)_60%,transparent)]">
+                        Acompanhamento de ritmo frente ao orçamento configurado em Ajustes
+                      </p>
+                    </div>
+                  </div>
+                  <div className="flex items-center gap-2 text-xs">
+                    <span className="font-mono-num font-semibold text-[var(--ink)]">
+                      {formatFocusDuration(currentWeekTotal)} / {formatGoalMinutes(totalPlannedMins)}
+                    </span>
+                    {totalPlannedMins > 0 && (
+                      <span
+                        className={`rounded-full px-2 py-0.5 text-[11px] font-bold ${
+                          adherencePct >= 100
+                            ? "bg-emerald-500/15 text-emerald-700 dark:text-emerald-300"
+                            : "bg-[var(--signal-soft)] text-[var(--signal)]"
+                        }`}
+                      >
+                        {adherencePct}%
+                      </span>
+                    )}
+                  </div>
+                </div>
+
+                <div className="grid grid-cols-2 gap-2 sm:grid-cols-4 lg:grid-cols-7">
+                  {currentWeek.map((dayItem, idx) => {
+                    const plannedMin = getDayGoalMinutes(flowSettings, idx);
+                    const plannedSec = plannedMin * 60;
+                    const actualSec = dayItem.seconds;
+                    const pct =
+                      plannedSec > 0
+                        ? Math.min(100, Math.round((actualSec / plannedSec) * 100))
+                        : actualSec > 0
+                          ? 100
+                          : 0;
+                    const reached = plannedSec > 0 && actualSec >= plannedSec;
+                    const isToday = dayItem.key === todayKeyStr;
+
+                    return (
+                      <div
+                        key={dayItem.key}
+                        className={`rounded-[var(--radius-tag)] border p-2.5 space-y-1.5 ${
+                          isToday
+                            ? "border-[color-mix(in_srgb,var(--signal)_45%,var(--line))] bg-[color-mix(in_srgb,var(--signal)_5%,var(--surface))]"
+                            : "border-[var(--line)] bg-[var(--surface)]"
+                        }`}
+                      >
+                        <div className="flex items-center justify-between text-[11px]">
+                          <span className="font-bold uppercase tracking-wider text-[color-mix(in_srgb,var(--ink)_65%,transparent)]">
+                            {DAYS[idx].slice(0, 3)}
+                          </span>
+                          {plannedMin > 0 && (
+                            <span
+                              className={`font-mono-num font-semibold ${
+                                reached ? "text-[var(--ok)]" : "text-[color-mix(in_srgb,var(--ink)_60%,transparent)]"
+                              }`}
+                            >
+                              {Math.round((actualSec / plannedSec) * 100)}%
+                            </span>
+                          )}
+                        </div>
+                        <div className="font-mono-num text-xs font-semibold text-[var(--ink)] truncate">
+                          {actualSec > 0 ? formatFocusDuration(actualSec) : "0m"}
+                          <span className="font-normal text-[color-mix(in_srgb,var(--ink)_55%,transparent)]">
+                            {" "}
+                            / {plannedMin > 0 ? formatGoalMinutes(plannedMin) : "Folga"}
+                          </span>
+                        </div>
+                        <div className="h-1.5 overflow-hidden rounded-full bg-[color-mix(in_srgb,var(--ink)_10%,transparent)]">
+                          <div
+                            className={`h-full rounded-full transition-[width] duration-300 ${
+                              reached
+                                ? "bg-[var(--ok)]"
+                                : plannedMin === 0 && actualSec > 0
+                                  ? "bg-amber-500"
+                                  : "bg-[var(--signal)]"
+                            }`}
+                            style={{ width: `${pct}%` }}
+                          />
+                        </div>
+                      </div>
+                    );
+                  })}
+                </div>
+              </section>
+            );
+          })()}
 
           {/* Distribuição por Matéria no Período */}
           <section className="surface p-5 sm:p-6 shadow-xs space-y-4">
