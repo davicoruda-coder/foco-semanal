@@ -2,6 +2,8 @@ import type { Subject } from "@/lib/types";
 
 export type RestMode = "proportional" | "fixed";
 
+export type BlockMode = "range" | "custom_count";
+
 export type BlockRangeSettings = {
   /** Meta do bloco (minutos). */
   targetMinutes: number;
@@ -15,6 +17,12 @@ export type BlockRangeSettings = {
   restMode: RestMode;
   /** Limite de foco contínuo recomendado em minutos (padrão: 90 min / 1h30). 0 desativa. */
   maxContinuousMinutes: number;
+  /** Modo de montagem do bloco: por faixa/tempo da matéria ("range") ou por quantidade e tempo editáveis ("custom_count"). */
+  blockMode?: BlockMode;
+  /** Quantidade de matérias por sessão quando blockMode === "custom_count". */
+  customSubjectCount?: number;
+  /** Minutos por matéria quando blockMode === "custom_count". */
+  customMinutesPerSubject?: number;
 };
 
 export const DEFAULT_BLOCK_RANGE: BlockRangeSettings = {
@@ -24,6 +32,9 @@ export const DEFAULT_BLOCK_RANGE: BlockRangeSettings = {
   restMinutes: 10,
   restMode: "proportional",
   maxContinuousMinutes: 90,
+  blockMode: "range",
+  customSubjectCount: 2,
+  customMinutesPerSubject: 20,
 };
 
 const RANGE_KEY = "foco_semanal_block_range_v1";
@@ -57,6 +68,47 @@ export function computeRestMinutes(
   return 5;
 }
 
+function normalizeBlockRange(
+  raw: Partial<BlockRangeSettings>,
+  base: BlockRangeSettings,
+): BlockRangeSettings {
+  const min = clampInt(raw.minMinutes ?? base.minMinutes, 10, 120);
+  const max = clampInt(raw.maxMinutes ?? base.maxMinutes, min, 180);
+  const restMode: RestMode =
+    raw.restMode === "fixed" ? "fixed" : "proportional";
+  const blockMode: BlockMode =
+    raw.blockMode === "custom_count" ? "custom_count" : "range";
+  const customSubjectCount = clampInt(
+    raw.customSubjectCount ?? base.customSubjectCount ?? 2,
+    1,
+    6,
+  );
+  const customMinutesPerSubject = clampInt(
+    raw.customMinutesPerSubject ?? base.customMinutesPerSubject ?? 20,
+    5,
+    120,
+  );
+  const targetMinutes =
+    blockMode === "custom_count"
+      ? clampInt(customSubjectCount * customMinutesPerSubject, 5, 720)
+      : clampInt(raw.targetMinutes ?? base.targetMinutes, min, max);
+
+  return {
+    targetMinutes,
+    minMinutes: min,
+    maxMinutes: max,
+    restMinutes: clampInt(raw.restMinutes ?? base.restMinutes, 1, 60),
+    restMode,
+    maxContinuousMinutes:
+      typeof raw.maxContinuousMinutes === "number"
+        ? clampInt(raw.maxContinuousMinutes, 0, 240)
+        : base.maxContinuousMinutes,
+    blockMode,
+    customSubjectCount,
+    customMinutesPerSubject,
+  };
+}
+
 export function readBlockRange(
   focusMinutes?: number,
   restMinutes?: number,
@@ -77,29 +129,7 @@ export function readBlockRange(
     const raw = localStorage.getItem(RANGE_KEY);
     if (!raw) return base;
     const parsed = JSON.parse(raw) as Partial<BlockRangeSettings>;
-    const min = clampInt(parsed.minMinutes ?? base.minMinutes, 10, 120);
-    const max = clampInt(parsed.maxMinutes ?? base.maxMinutes, min, 180);
-    const restMode: RestMode =
-      parsed.restMode === "fixed" ? "fixed" : "proportional";
-    return {
-      targetMinutes: clampInt(
-        parsed.targetMinutes ?? base.targetMinutes,
-        min,
-        max,
-      ),
-      minMinutes: min,
-      maxMinutes: max,
-      restMinutes: clampInt(
-        parsed.restMinutes ?? base.restMinutes,
-        1,
-        60,
-      ),
-      restMode,
-      maxContinuousMinutes:
-        typeof parsed.maxContinuousMinutes === "number"
-          ? clampInt(parsed.maxContinuousMinutes, 0, 240)
-          : base.maxContinuousMinutes,
-    };
+    return normalizeBlockRange(parsed, base);
   } catch {
     return base;
   }
@@ -107,18 +137,7 @@ export function readBlockRange(
 
 export function writeBlockRange(settings: BlockRangeSettings) {
   if (typeof window === "undefined") return;
-  const min = clampInt(settings.minMinutes, 10, 120);
-  const max = clampInt(settings.maxMinutes, min, 180);
-  const restMode: RestMode =
-    settings.restMode === "fixed" ? "fixed" : "proportional";
-  const next: BlockRangeSettings = {
-    minMinutes: min,
-    maxMinutes: max,
-    targetMinutes: clampInt(settings.targetMinutes, min, max),
-    restMinutes: clampInt(settings.restMinutes, 1, 60),
-    restMode,
-    maxContinuousMinutes: clampInt(settings.maxContinuousMinutes ?? 90, 0, 240),
-  };
+  const next = normalizeBlockRange(settings, DEFAULT_BLOCK_RANGE);
   try {
     localStorage.setItem(RANGE_KEY, JSON.stringify(next));
   } catch {
@@ -133,17 +152,13 @@ export function subjectMinutes(s: Pick<Subject, "study_minutes">) {
 }
 
 /**
- * Agrupa as próximas matérias da fila até caber na faixa min–max,
- * preferindo parar perto da meta. Sempre inclui ao menos uma.
- * Matéria sozinha maior que o máximo entra sozinha.
- * Garante alternância: nunca insere a mesma matéria consecutivamente se houver
- * matérias diferentes disponíveis na fila.
+ * Seleciona matérias da fila garantindo alternância (nunca repete a mesma matéria
+ * consecutivamente se houver outra disponível), respeitando critério de encaixe e parada.
  */
-export function packStudyBlock(
+function selectSubjectsWithAlternation(
   queue: Subject[],
-  minMinutes: number,
-  maxMinutes: number,
-  targetMinutes: number,
+  canFit: (candidate: Subject, currentSum: number, currentCount: number) => boolean,
+  shouldStopAfterPick: (currentSum: number, currentCount: number) => boolean,
 ): Subject[] {
   if (queue.length === 0) return [];
 
@@ -160,43 +175,101 @@ export function packStudyBlock(
       pack.push(s);
       usedIndices.add(i);
       sum = m;
-      if (sum >= minMinutes) break;
+      if (shouldStopAfterPick(sum, pack.length)) break;
       continue;
     }
 
-    // Se s for a mesma matéria que a anterior:
     if (s.id === pack[pack.length - 1].id) {
       let foundAlt = false;
       for (let j = i + 1; j < queue.length; j++) {
         if (usedIndices.has(j)) continue;
         const alt = queue[j];
-        if (alt.id !== pack[pack.length - 1].id) {
-          const altM = subjectMinutes(alt);
-          if (sum + altM <= maxMinutes) {
-            pack.push(alt);
-            usedIndices.add(j);
-            sum += altM;
-            foundAlt = true;
-            break;
-          }
+        if (alt.id !== pack[pack.length - 1].id && canFit(alt, sum, pack.length)) {
+          pack.push(alt);
+          usedIndices.add(j);
+          sum += subjectMinutes(alt);
+          foundAlt = true;
+          break;
         }
       }
       if (foundAlt) {
-        if (sum >= targetMinutes) break;
+        if (shouldStopAfterPick(sum, pack.length)) break;
         continue;
       }
-      // Se não encontrou alternativa diferente que caiba, encerra o bloco para nunca repetir a mesma matéria consecutivamente
       break;
     }
 
-    if (sum + m > maxMinutes) break;
+    if (!canFit(s, sum, pack.length)) break;
     pack.push(s);
     usedIndices.add(i);
     sum += m;
-    if (sum >= targetMinutes) break;
+    if (shouldStopAfterPick(sum, pack.length)) break;
   }
 
   return pack;
+}
+
+/**
+ * Agrupa as próximas matérias da fila até caber na faixa min–max,
+ * preferindo parar perto da meta. Sempre inclui ao menos uma.
+ * Matéria sozinha maior que o máximo entra sozinha.
+ * Garante alternância: nunca insere a mesma matéria consecutivamente se houver
+ * matérias diferentes disponíveis na fila.
+ */
+export function packStudyBlock(
+  queue: Subject[],
+  minMinutes: number,
+  maxMinutes: number,
+  targetMinutes: number,
+): Subject[] {
+  return selectSubjectsWithAlternation(
+    queue,
+    (candidate, currentSum) => currentSum + subjectMinutes(candidate) <= maxMinutes,
+    (currentSum, currentCount) =>
+      currentCount === 1 ? currentSum >= minMinutes : currentSum >= targetMinutes,
+  );
+}
+
+/**
+ * Monta um bloco com quantidade fixa de matérias e duração uniforme editável por matéria,
+ * sem sobrescrever o tempo cadastrado originalmente na lista de matérias.
+ */
+export function packCustomCountBlock(
+  queue: Subject[],
+  subjectCount: number,
+  minutesPerSubject: number,
+): Subject[] {
+  const count = clampInt(subjectCount, 1, 6);
+  const perSubject = clampInt(minutesPerSubject, 5, 120);
+  const picked = selectSubjectsWithAlternation(
+    queue,
+    (_candidate, _sum, currentCount) => currentCount < count,
+    (_sum, currentCount) => currentCount >= count,
+  );
+  return picked.map((s) => ({
+    ...s,
+    study_minutes: perSubject,
+  }));
+}
+
+/** Monta o próximo bloco respeitando o perfil ativo (`range` ou `custom_count`). */
+export function buildSessionBlock(
+  queue: Subject[],
+  settings: BlockRangeSettings,
+): Subject[] {
+  if (settings.blockMode === "custom_count") {
+    return packCustomCountBlock(
+      queue,
+      settings.customSubjectCount ?? 2,
+      settings.customMinutesPerSubject ?? 20,
+    );
+  }
+  return packStudyBlock(
+    queue,
+    settings.minMinutes,
+    settings.maxMinutes,
+    settings.targetMinutes,
+  );
 }
 
 export function blockTotalMinutes(subjects: Subject[]) {

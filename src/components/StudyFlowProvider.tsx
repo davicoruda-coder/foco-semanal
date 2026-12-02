@@ -22,9 +22,10 @@ import {
 } from "@/lib/audio";
 import {
   blockTotalMinutes,
+  buildSessionBlock,
+  clampInt,
   computeRestMinutes,
   formatBlockSummary,
-  packStudyBlock,
   readBlockRange,
   subjectMinutes,
   writeBlockRange,
@@ -190,6 +191,10 @@ export function StudyFlowProvider({ children }: { children: ReactNode }) {
     const saved = readPersistedStudyFlow();
     return saved.intensiveDurationMinutes;
   });
+  const [blockSubjectMinutes, setBlockSubjectMinutes] = useState<number | undefined>(() => {
+    const saved = readPersistedStudyFlow();
+    return saved.blockSubjectMinutes;
+  });
   const [continuousFocusSeconds, setContinuousFocusSeconds] = useState<number>(() => {
     const saved = readPersistedStudyFlow();
     return saved.continuousFocusSeconds ?? 0;
@@ -282,7 +287,9 @@ export function StudyFlowProvider({ children }: { children: ReactNode }) {
     const restored =
       perIntensiveMin != null
         ? rawRestored.map((s) => ({ ...s, study_minutes: perIntensiveMin }))
-        : rawRestored;
+        : !saved.isIntensiveSession && saved.blockSubjectMinutes != null
+          ? rawRestored.map((s) => ({ ...s, study_minutes: saved.blockSubjectMinutes! }))
+          : rawRestored;
 
     if (
       restored.length === 0 &&
@@ -315,6 +322,7 @@ export function StudyFlowProvider({ children }: { children: ReactNode }) {
     );
     setIntensiveSubjectId(saved.intensiveSubjectId ?? null);
     setIntensiveDurationMinutes(saved.intensiveDurationMinutes);
+    setBlockSubjectMinutes(saved.blockSubjectMinutes);
     setContinuousFocusSeconds(saved.continuousFocusSeconds ?? 0);
     setHasWarnedContinuous(Boolean(saved.hasWarnedContinuous));
     if (saved.phase === "running") {
@@ -354,6 +362,7 @@ export function StudyFlowProvider({ children }: { children: ReactNode }) {
       intensiveSubjectIds,
       intensiveSubjectId,
       intensiveDurationMinutes,
+      blockSubjectMinutes,
       continuousFocusSeconds,
       hasWarnedContinuous,
     });
@@ -368,6 +377,7 @@ export function StudyFlowProvider({ children }: { children: ReactNode }) {
     intensiveSubjectIds,
     intensiveSubjectId,
     intensiveDurationMinutes,
+    blockSubjectMinutes,
     continuousFocusSeconds,
     hasWarnedContinuous,
   ]);
@@ -404,12 +414,7 @@ export function StudyFlowProvider({ children }: { children: ReactNode }) {
 
   const previewBlock = useMemo(() => {
     const queue = todayQueue(data.subjects ?? []);
-    return packStudyBlock(
-      queue,
-      settings.minMinutes,
-      settings.maxMinutes,
-      settings.targetMinutes,
-    );
+    return buildSessionBlock(queue, settings);
   }, [data.subjects, settings]);
 
   const previewSummary = useMemo(
@@ -447,12 +452,7 @@ export function StudyFlowProvider({ children }: { children: ReactNode }) {
     if (isExclusiveSoloDay(data.subjects ?? [], day)) return [];
     if (cycleSubjectsOnDay(data.subjects ?? [], day).length > 0) return [];
     const queue = buildGlobalCycleQueue(data.subjects ?? []);
-    return packStudyBlock(
-      queue,
-      settings.minMinutes,
-      settings.maxMinutes,
-      settings.targetMinutes,
-    );
+    return buildSessionBlock(queue, settings);
   }, [canStart, sessionActive, data.subjects, settings]);
 
   const advanceCycleSummary = useMemo(
@@ -481,18 +481,21 @@ export function StudyFlowProvider({ children }: { children: ReactNode }) {
   );
 
   const startSubjectAt = useCallback(
-    (index: number, subjects: Subject[]) => {
+    (index: number, subjects: Subject[], overrideMinutes?: number) => {
       const sub = subjects[index];
       if (!sub) return;
-      const customOverride = isIntensiveSession
-        ? (sub.study_minutes ?? (intensiveDurationMinutes ? Math.max(1, Math.floor(intensiveDurationMinutes / (intensiveSubjectIds.length || 1))) : undefined))
-        : undefined;
+      const customOverride =
+        overrideMinutes !== undefined
+          ? overrideMinutes
+          : isIntensiveSession
+            ? (sub.study_minutes ?? (intensiveDurationMinutes ? Math.max(1, Math.floor(intensiveDurationMinutes / (intensiveSubjectIds.length || 1))) : undefined))
+            : blockSubjectMinutes;
       resetSubjectTimer(sub.id, customOverride);
       window.setTimeout(() => {
         toggleSubjectTimer(sub.id);
       }, 60);
     },
-    [resetSubjectTimer, toggleSubjectTimer, isIntensiveSession, intensiveDurationMinutes, intensiveSubjectIds],
+    [resetSubjectTimer, toggleSubjectTimer, isIntensiveSession, intensiveDurationMinutes, intensiveSubjectIds, blockSubjectMinutes],
   );
 
   const startSession = useCallback(() => {
@@ -508,12 +511,7 @@ export function StudyFlowProvider({ children }: { children: ReactNode }) {
     }
 
     const queue = todayQueue(data.subjects ?? []);
-    const packed = packStudyBlock(
-      queue,
-      settings.minMinutes,
-      settings.maxMinutes,
-      settings.targetMinutes,
-    );
+    const packed = buildSessionBlock(queue, settings);
     if (packed.length === 0) return;
 
     // Garante que matérias incluídas no bloco a ser iniciado não permaneçam com status "ok"
@@ -526,17 +524,23 @@ export function StudyFlowProvider({ children }: { children: ReactNode }) {
       }
     }
 
+    const customSubMinutes =
+      settings.blockMode === "custom_count"
+        ? clampInt(settings.customMinutesPerSubject ?? 20, 5, 120)
+        : undefined;
+
     advancingRef.current = false;
     setIsExtraSession(false);
     setIsIntensiveSession(false);
     setIntensiveSubjectIds([]);
     setIntensiveSubjectId(null);
     setIntensiveDurationMinutes(undefined);
+    setBlockSubjectMinutes(customSubMinutes);
     setBlock(packed);
     setCurrentIndex(0);
     setPhase("running");
     setRestEndsAt(null);
-    startSubjectAt(0, packed);
+    startSubjectAt(0, packed, customSubMinutes);
     playSessionStartTone();
   }, [data.subjects, settings, startSubjectAt, resetCycleToday, setSubjectStatus]);
 
@@ -559,13 +563,13 @@ export function StudyFlowProvider({ children }: { children: ReactNode }) {
     const queue = buildGlobalCycleQueue(data.subjects ?? []);
     if (queue.length === 0) return;
 
-    const packed = packStudyBlock(
-      queue,
-      settings.minMinutes,
-      settings.maxMinutes,
-      settings.targetMinutes,
-    );
+    const packed = buildSessionBlock(queue, settings);
     if (packed.length === 0) return;
+
+    const customSubMinutes =
+      settings.blockMode === "custom_count"
+        ? clampInt(settings.customMinutesPerSubject ?? 20, 5, 120)
+        : undefined;
 
     advancingRef.current = false;
     setIsExtraSession(true);
@@ -573,11 +577,12 @@ export function StudyFlowProvider({ children }: { children: ReactNode }) {
     setIntensiveSubjectIds([]);
     setIntensiveSubjectId(null);
     setIntensiveDurationMinutes(undefined);
+    setBlockSubjectMinutes(customSubMinutes);
     setBlock(packed);
     setCurrentIndex(0);
     setPhase("running");
     setRestEndsAt(null);
-    startSubjectAt(0, packed);
+    startSubjectAt(0, packed, customSubMinutes);
     playSessionStartTone();
   }, [data.subjects, settings, startSubjectAt, resetCycleToday]);
 
@@ -597,6 +602,7 @@ export function StudyFlowProvider({ children }: { children: ReactNode }) {
       setIntensiveSubjectIds(validSubs.map((s) => s.id));
       setIntensiveSubjectId(validSubs[0].id);
       setIntensiveDurationMinutes(durationMinutes);
+      setBlockSubjectMinutes(undefined);
       setIsIntensiveModalOpen(false);
 
       const day = todayIndex();
@@ -643,6 +649,7 @@ export function StudyFlowProvider({ children }: { children: ReactNode }) {
     setIntensiveSubjectIds([]);
     setIntensiveSubjectId(null);
     setIntensiveDurationMinutes(undefined);
+    setBlockSubjectMinutes(undefined);
     setPhase("idle");
     setBlock([]);
     setCurrentIndex(0);
@@ -685,7 +692,9 @@ export function StudyFlowProvider({ children }: { children: ReactNode }) {
     for (const s of subjects) {
       resetSubjectTimer(
         s.id,
-        isIntensiveSession ? intensiveDurationMinutes : undefined,
+        isIntensiveSession
+          ? (s.study_minutes ?? intensiveDurationMinutes)
+          : blockSubjectMinutes,
       );
       const live = (data.subjects ?? []).find((x) => x.id === s.id);
       if (live?.status === "ok") setSubjectStatus(s.id, "prox");
@@ -711,6 +720,7 @@ export function StudyFlowProvider({ children }: { children: ReactNode }) {
     startSubjectAt,
     isIntensiveSession,
     intensiveDurationMinutes,
+    blockSubjectMinutes,
   ]);
 
   const sessionMinutesForRest = useMemo(() => {
@@ -764,6 +774,7 @@ export function StudyFlowProvider({ children }: { children: ReactNode }) {
       setPhase("resting");
       setBlock([]);
       setCurrentIndex(0);
+      setBlockSubjectMinutes(undefined);
       setContinuousFocusSeconds(0);
       setHasWarnedContinuous(false);
       setShowContinuousFocusAlert(false);
@@ -824,6 +835,7 @@ export function StudyFlowProvider({ children }: { children: ReactNode }) {
     setCurrentIndex(0);
     setRestEndsAt(null);
     setIsExtraSession(false);
+    setBlockSubjectMinutes(undefined);
     advancingRef.current = false;
   }, [isIntensiveSession, finishIntensiveMode, isClockRunning, toggleSubjectTimer]);
 
@@ -935,6 +947,7 @@ export function StudyFlowProvider({ children }: { children: ReactNode }) {
     setIntensiveSubjectIds([]);
     setIntensiveSubjectId(null);
     setIntensiveDurationMinutes(undefined);
+    setBlockSubjectMinutes(undefined);
     setContinuousFocusSeconds(0);
     setHasWarnedContinuous(false);
     setShowContinuousFocusAlert(false);
@@ -949,6 +962,7 @@ export function StudyFlowProvider({ children }: { children: ReactNode }) {
     setIntensiveSubjectIds([]);
     setIntensiveSubjectId(null);
     setIntensiveDurationMinutes(undefined);
+    setBlockSubjectMinutes(undefined);
     setContinuousFocusSeconds(0);
     setHasWarnedContinuous(false);
     setShowContinuousFocusAlert(false);

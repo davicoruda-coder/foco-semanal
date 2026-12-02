@@ -67,6 +67,8 @@ import { promptDestructivePassword } from "@/lib/destructive-guard";
 import { MIN_PASSWORD_LENGTH, isValidNewPassword, newPasswordHint } from "@/lib/password";
 import {
   clampInt,
+  computeRestMinutes,
+  type BlockMode,
   type BlockRangeSettings,
   type RestMode,
 } from "@/lib/session-block";
@@ -974,16 +976,35 @@ const SESSION_PRESETS: {
   },
 ];
 
+type SessionDraft = {
+  targetMinutes: number | "";
+  minMinutes: number | "";
+  maxMinutes: number | "";
+  restMinutes: number | "";
+  restMode: RestMode;
+  maxContinuousMinutes: number | "";
+  blockMode: BlockMode;
+  customSubjectCount: number | "";
+  customMinutesPerSubject: number | "";
+};
+
+function toSessionDraft(s: BlockRangeSettings): SessionDraft {
+  return {
+    targetMinutes: s.targetMinutes,
+    minMinutes: s.minMinutes,
+    maxMinutes: s.maxMinutes,
+    restMinutes: s.restMinutes,
+    restMode: s.restMode,
+    maxContinuousMinutes: s.maxContinuousMinutes,
+    blockMode: s.blockMode ?? "range",
+    customSubjectCount: s.customSubjectCount ?? 2,
+    customMinutesPerSubject: s.customMinutesPerSubject ?? 20,
+  };
+}
+
 function SessionBlockSettings() {
   const { settings, saveSettings, refreshSettings } = useStudyFlow();
-  const [draft, setDraft] = useState<{
-    targetMinutes: number | "";
-    minMinutes: number | "";
-    maxMinutes: number | "";
-    restMinutes: number | "";
-    restMode: RestMode;
-    maxContinuousMinutes: number | "";
-  }>(settings);
+  const [draft, setDraft] = useState<SessionDraft>(() => toSessionDraft(settings));
   const [isDirty, setIsDirty] = useState(false);
   const [savedMsg, setSavedMsg] = useState<string | null>(null);
 
@@ -993,17 +1014,37 @@ function SessionBlockSettings() {
 
   useEffect(() => {
     if (!isDirty) {
-      setDraft(settings);
+      setDraft(toSessionDraft(settings));
     }
   }, [settings, isDirty]);
 
   function applyPreset(preset: BlockRangeSettings) {
     setIsDirty(true);
     setSavedMsg(null);
-    setDraft(preset);
+    setDraft((prev) => ({
+      ...preset,
+      blockMode: "range",
+      customSubjectCount:
+        prev.customSubjectCount === "" ? 2 : prev.customSubjectCount,
+      customMinutesPerSubject:
+        prev.customMinutesPerSubject === "" ? 20 : prev.customMinutesPerSubject,
+    }));
   }
 
-  function patch<K extends keyof Omit<BlockRangeSettings, "restMode">>(
+  function applyCustomProfile() {
+    setIsDirty(true);
+    setSavedMsg(null);
+    setDraft((prev) => ({
+      ...prev,
+      blockMode: "custom_count",
+      customSubjectCount:
+        prev.customSubjectCount === "" ? 2 : prev.customSubjectCount,
+      customMinutesPerSubject:
+        prev.customMinutesPerSubject === "" ? 20 : prev.customMinutesPerSubject,
+    }));
+  }
+
+  function patch<K extends keyof Omit<SessionDraft, "restMode" | "blockMode">>(
     key: K,
     value: number | string,
   ) {
@@ -1026,7 +1067,7 @@ function SessionBlockSettings() {
     }
   }
 
-  function handleBlur(key: keyof Omit<BlockRangeSettings, "restMode">) {
+  function handleBlur(key: keyof Omit<SessionDraft, "restMode" | "blockMode">) {
     setDraft((prev) => {
       const val = prev[key];
       if (val === "" || typeof val !== "number" || Number.isNaN(val)) {
@@ -1039,6 +1080,10 @@ function SessionBlockSettings() {
             ? 35
             : key === "maxMinutes"
             ? 50
+            : key === "customSubjectCount"
+            ? 2
+            : key === "customMinutesPerSubject"
+            ? 20
             : 90;
         return { ...prev, [key]: fallback };
       }
@@ -1054,6 +1099,12 @@ function SessionBlockSettings() {
       if (key === "maxMinutes") {
         return { ...prev, maxMinutes: clampInt(val, 10, 180) };
       }
+      if (key === "customSubjectCount") {
+        return { ...prev, customSubjectCount: clampInt(val, 1, 6) };
+      }
+      if (key === "customMinutesPerSubject") {
+        return { ...prev, customMinutesPerSubject: clampInt(val, 5, 120) };
+      }
       if (key === "maxContinuousMinutes") {
         return { ...prev, maxContinuousMinutes: clampInt(val, 0, 240) };
       }
@@ -1067,16 +1118,34 @@ function SessionBlockSettings() {
       10,
       120,
     );
-    let max = clampInt(
+    const max = clampInt(
       typeof draft.maxMinutes === "number" ? draft.maxMinutes : 50,
       min,
       180,
     );
-    const target = clampInt(
-      typeof draft.targetMinutes === "number" ? draft.targetMinutes : 40,
-      min,
-      max,
+    if (min > max) {
+      min = max;
+    }
+    const customSubjectCount = clampInt(
+      typeof draft.customSubjectCount === "number" ? draft.customSubjectCount : 2,
+      1,
+      6,
     );
+    const customMinutesPerSubject = clampInt(
+      typeof draft.customMinutesPerSubject === "number"
+        ? draft.customMinutesPerSubject
+        : 20,
+      5,
+      120,
+    );
+    const target =
+      draft.blockMode === "custom_count"
+        ? clampInt(customSubjectCount * customMinutesPerSubject, 5, 720)
+        : clampInt(
+            typeof draft.targetMinutes === "number" ? draft.targetMinutes : 40,
+            min,
+            max,
+          );
     const rest = clampInt(
       typeof draft.restMinutes === "number" ? draft.restMinutes : 10,
       1,
@@ -1087,9 +1156,6 @@ function SessionBlockSettings() {
         ? draft.maxContinuousMinutes
         : 90;
     const maxCont = clampInt(rawCont, 0, 240);
-    if (min > max) {
-      min = max;
-    }
     const cleanSettings: BlockRangeSettings = {
       minMinutes: min,
       maxMinutes: max,
@@ -1097,12 +1163,31 @@ function SessionBlockSettings() {
       restMinutes: rest,
       restMode: draft.restMode,
       maxContinuousMinutes: maxCont,
+      blockMode: draft.blockMode,
+      customSubjectCount,
+      customMinutesPerSubject,
     };
     saveSettings(cleanSettings);
-    setDraft(cleanSettings);
+    setDraft(toSessionDraft(cleanSettings));
     setIsDirty(false);
     setSavedMsg("Configurações salvas.");
   }
+
+  const previewCount =
+    typeof draft.customSubjectCount === "number" ? draft.customSubjectCount : 2;
+  const previewPerSub =
+    typeof draft.customMinutesPerSubject === "number"
+      ? draft.customMinutesPerSubject
+      : 20;
+  const previewCustomTotal = previewCount * previewPerSub;
+  const previewRestMinutes = computeRestMinutes(previewCustomTotal, {
+    restMode: draft.restMode,
+    restMinutes: typeof draft.restMinutes === "number" ? draft.restMinutes : 10,
+    maxContinuousMinutes:
+      typeof draft.maxContinuousMinutes === "number"
+        ? draft.maxContinuousMinutes
+        : 90,
+  });
 
   return (
     <section className="surface mt-4 p-4 md:p-5">
@@ -1125,9 +1210,10 @@ function SessionBlockSettings() {
         <span className="block text-[11px] font-semibold uppercase tracking-wider text-[color-mix(in_srgb,var(--ink)_55%,transparent)]">
           Perfis rápidos de rotina
         </span>
-        <div className="grid gap-2 sm:grid-cols-3">
+        <div className="grid gap-2 sm:grid-cols-2 lg:grid-cols-4">
           {SESSION_PRESETS.map((p) => {
             const active =
+              draft.blockMode !== "custom_count" &&
               draft.targetMinutes === p.values.targetMinutes &&
               draft.minMinutes === p.values.minMinutes &&
               draft.maxMinutes === p.values.maxMinutes &&
@@ -1154,6 +1240,22 @@ function SessionBlockSettings() {
               </button>
             );
           })}
+          <button
+            type="button"
+            onClick={applyCustomProfile}
+            className={`rounded-[var(--radius-tag)] border px-3 py-2 text-left transition cursor-pointer ${
+              draft.blockMode === "custom_count"
+                ? "border-[var(--signal)] bg-[var(--signal-soft)]"
+                : "border-[var(--line)] bg-[var(--surface)] hover:border-[color-mix(in_srgb,var(--signal)_35%,var(--line))]"
+            }`}
+          >
+            <div className="text-xs font-semibold text-[var(--ink)]">
+              Personalizado (Editável)
+            </div>
+            <div className="text-[11px] text-[color-mix(in_srgb,var(--ink)_60%,transparent)]">
+              {previewCount} {previewCount === 1 ? "matéria" : "matérias"} · {previewPerSub}m cada ({previewCustomTotal}m)
+            </div>
+          </button>
         </div>
       </div>
 
@@ -1222,73 +1324,135 @@ function SessionBlockSettings() {
         )}
       </div>
 
-      <div className="mt-4 grid gap-3 sm:grid-cols-2">
-        <label className="block text-sm">
-          <span className="font-medium opacity-80">Meta do bloco (min)</span>
-          <input
-            type="number"
-            min={10}
-            max={180}
-            className="input mt-1 w-full"
-            value={draft.targetMinutes}
-            onChange={(e) => patch("targetMinutes", e.target.value)}
-            onBlur={() => handleBlur("targetMinutes")}
-          />
-          <span className="mt-1 block text-[11px] text-[color-mix(in_srgb,var(--ink)_55%,transparent)]">
-            Duração planejada para cada sessão de estudos.
-          </span>
-        </label>
-        <label className={`block text-sm ${draft.restMode === "proportional" ? "opacity-55" : ""}`}>
-          <span className="font-medium opacity-80">
-            Descanso fixo entre blocos (min)
-          </span>
-          <input
-            type="number"
-            min={1}
-            max={60}
-            disabled={draft.restMode === "proportional"}
-            className="input mt-1 w-full disabled:cursor-not-allowed"
-            value={draft.restMinutes}
-            onChange={(e) => patch("restMinutes", e.target.value)}
-            onBlur={() => handleBlur("restMinutes")}
-          />
-          <span className="mt-1 block text-[11px] text-[color-mix(in_srgb,var(--ink)_55%,transparent)]">
-            {draft.restMode === "proportional"
-              ? "Calculado automaticamente no modo proporcional."
-              : "Pausa pós-bloco para restaurar a concentração."}
-          </span>
-        </label>
-        <label className="block text-sm">
-          <span className="font-medium opacity-80">Mínimo do bloco (min)</span>
-          <input
-            type="number"
-            min={10}
-            max={120}
-            className="input mt-1 w-full"
-            value={draft.minMinutes}
-            onChange={(e) => patch("minMinutes", e.target.value)}
-            onBlur={() => handleBlur("minMinutes")}
-          />
-          <span className="mt-1 block text-[11px] text-[color-mix(in_srgb,var(--ink)_55%,transparent)]">
-            Tolerância mínima para encaixe automático de matérias.
-          </span>
-        </label>
-        <label className="block text-sm">
-          <span className="font-medium opacity-80">Máximo do bloco (min)</span>
-          <input
-            type="number"
-            min={10}
-            max={180}
-            className="input mt-1 w-full"
-            value={draft.maxMinutes}
-            onChange={(e) => patch("maxMinutes", e.target.value)}
-            onBlur={() => handleBlur("maxMinutes")}
-          />
-          <span className="mt-1 block text-[11px] text-[color-mix(in_srgb,var(--ink)_55%,transparent)]">
-            Teto máximo aceitável para fechar o bloco sem cortar matéria.
-          </span>
-        </label>
-      </div>
+      {(() => {
+        const restInputField = (
+          <label className={`block text-sm ${draft.restMode === "proportional" ? "opacity-55" : ""}`}>
+            <span className="font-medium opacity-80">
+              Descanso fixo entre blocos (min)
+            </span>
+            <input
+              type="number"
+              min={1}
+              max={60}
+              disabled={draft.restMode === "proportional"}
+              className="input mt-1 w-full disabled:cursor-not-allowed"
+              value={draft.restMinutes}
+              onChange={(e) => patch("restMinutes", e.target.value)}
+              onBlur={() => handleBlur("restMinutes")}
+            />
+            <span className="mt-1 block text-[11px] text-[color-mix(in_srgb,var(--ink)_55%,transparent)]">
+              {draft.restMode === "proportional"
+                ? "Calculado automaticamente no modo proporcional."
+                : "Pausa pós-bloco para restaurar a concentração."}
+            </span>
+          </label>
+        );
+
+        if (draft.blockMode === "custom_count") {
+          return (
+            <div className="mt-4 space-y-3">
+              <div className="grid gap-3 sm:grid-cols-3">
+                <label className="block text-sm">
+                  <span className="font-medium opacity-80">Matérias por sessão</span>
+                  <input
+                    type="number"
+                    min={1}
+                    max={6}
+                    className="input mt-1 w-full"
+                    value={draft.customSubjectCount}
+                    onChange={(e) => patch("customSubjectCount", e.target.value)}
+                    onBlur={() => handleBlur("customSubjectCount")}
+                  />
+                  <span className="mt-1 block text-[11px] text-[color-mix(in_srgb,var(--ink)_55%,transparent)]">
+                    Quantas matérias diferentes entram em cada bloco (1 a 6).
+                  </span>
+                </label>
+                <label className="block text-sm">
+                  <span className="font-medium opacity-80">Tempo por matéria (min)</span>
+                  <input
+                    type="number"
+                    min={5}
+                    max={120}
+                    className="input mt-1 w-full"
+                    value={draft.customMinutesPerSubject}
+                    onChange={(e) => patch("customMinutesPerSubject", e.target.value)}
+                    onBlur={() => handleBlur("customMinutesPerSubject")}
+                  />
+                  <span className="mt-1 block text-[11px] text-[color-mix(in_srgb,var(--ink)_55%,transparent)]">
+                    Duração de cada matéria na sessão (sem alterar a aba Matérias).
+                  </span>
+                </label>
+                {restInputField}
+              </div>
+
+              <div className="rounded-[var(--radius-tag)] border border-[color-mix(in_srgb,var(--signal)_25%,var(--line))] bg-[color-mix(in_srgb,var(--signal)_6%,var(--surface))] px-3.5 py-2.5 text-xs text-[var(--ink)] flex flex-wrap items-center justify-between gap-2">
+                <span>
+                  Sessão configurada:{" "}
+                  <strong>
+                    {previewCount} {previewCount === 1 ? "matéria" : "matérias"} × {previewPerSub} min = {previewCustomTotal} min
+                  </strong>{" "}
+                  de foco · Pausa de <strong>{previewRestMinutes} min</strong>{" "}
+                  ({draft.restMode === "fixed" ? "fixa" : "proporcional"})
+                </span>
+                <span className="text-[11px] text-[color-mix(in_srgb,var(--ink)_65%,transparent)]">
+                  Os tempos individuais em Matérias continuam preservados.
+                </span>
+              </div>
+            </div>
+          );
+        }
+
+        return (
+          <div className="mt-4 grid gap-3 sm:grid-cols-2">
+            <label className="block text-sm">
+              <span className="font-medium opacity-80">Meta do bloco (min)</span>
+              <input
+                type="number"
+                min={10}
+                max={180}
+                className="input mt-1 w-full"
+                value={draft.targetMinutes}
+                onChange={(e) => patch("targetMinutes", e.target.value)}
+                onBlur={() => handleBlur("targetMinutes")}
+              />
+              <span className="mt-1 block text-[11px] text-[color-mix(in_srgb,var(--ink)_55%,transparent)]">
+                Duração planejada para cada sessão de estudos.
+              </span>
+            </label>
+            {restInputField}
+            <label className="block text-sm">
+              <span className="font-medium opacity-80">Mínimo do bloco (min)</span>
+              <input
+                type="number"
+                min={10}
+                max={120}
+                className="input mt-1 w-full"
+                value={draft.minMinutes}
+                onChange={(e) => patch("minMinutes", e.target.value)}
+                onBlur={() => handleBlur("minMinutes")}
+              />
+              <span className="mt-1 block text-[11px] text-[color-mix(in_srgb,var(--ink)_55%,transparent)]">
+                Tolerância mínima para encaixe automático de matérias.
+              </span>
+            </label>
+            <label className="block text-sm">
+              <span className="font-medium opacity-80">Máximo do bloco (min)</span>
+              <input
+                type="number"
+                min={10}
+                max={180}
+                className="input mt-1 w-full"
+                value={draft.maxMinutes}
+                onChange={(e) => patch("maxMinutes", e.target.value)}
+                onBlur={() => handleBlur("maxMinutes")}
+              />
+              <span className="mt-1 block text-[11px] text-[color-mix(in_srgb,var(--ink)_55%,transparent)]">
+                Teto máximo aceitável para fechar o bloco sem cortar matéria.
+              </span>
+            </label>
+          </div>
+        );
+      })()}
 
       {/* Limite de Foco Contínuo / Fadiga Cognitiva (Neurociência) */}
       <div className="mt-4 rounded-[var(--radius-tag)] border border-indigo-500/25 bg-indigo-500/5 p-3.5 space-y-2.5">

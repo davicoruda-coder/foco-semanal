@@ -29,6 +29,8 @@ export type PersistedStudyFlow = {
   intensiveSubjectId?: string | null;
   /** Duração em minutos escolhida para o Modo Intensivo. */
   intensiveDurationMinutes?: number;
+  /** Minutos por matéria aplicados pelo perfil editável (custom_count), preservado após F5. */
+  blockSubjectMinutes?: number;
   /** Segundos de foco contínuo acumulados sem descanso. */
   continuousFocusSeconds?: number;
   /** Indica se já alertou sobre fadiga cognitiva nesta sequência contínua. */
@@ -58,6 +60,7 @@ function idleState(): PersistedStudyFlow {
     intensiveSubjectIds: [],
     intensiveSubjectId: null,
     intensiveDurationMinutes: undefined,
+    blockSubjectMinutes: undefined,
     continuousFocusSeconds: 0,
     hasWarnedContinuous: false,
   };
@@ -119,6 +122,10 @@ export function readPersistedStudyFlow(): PersistedStudyFlow {
       intensiveDurationMinutes:
         typeof parsed.intensiveDurationMinutes === "number" && parsed.intensiveDurationMinutes > 0
           ? Math.floor(parsed.intensiveDurationMinutes)
+          : undefined,
+      blockSubjectMinutes:
+        typeof parsed.blockSubjectMinutes === "number" && parsed.blockSubjectMinutes > 0
+          ? Math.floor(parsed.blockSubjectMinutes)
           : undefined,
       continuousFocusSeconds:
         typeof parsed.continuousFocusSeconds === "number" && parsed.continuousFocusSeconds >= 0
