@@ -1536,6 +1536,14 @@ function parseHoursInputToMinutes(raw: string): number {
   return clampInt(Math.round(num * 60), 0, 960);
 }
 
+function formatGoalHoursAndMinutes(minutes: number): string {
+  if (minutes <= 0) return "Descanso";
+  const h = Math.floor(minutes / 60);
+  const m = minutes % 60;
+  if (m === 0) return `${h}h`;
+  return h > 0 ? `${h}h ${m}m` : `${m}m`;
+}
+
 function DailyGoalSettings() {
   const { settings, saveSettings } = useStudyFlow();
   const baseMinutes =
@@ -1658,7 +1666,7 @@ function DailyGoalSettings() {
 
       {enabled && (
         <div className="mt-4 space-y-3">
-          <div className="grid grid-cols-2 gap-2 sm:grid-cols-4 lg:grid-cols-7">
+          <div className="grid grid-cols-2 gap-2.5 sm:grid-cols-4">
             {DAYS.map((dayName, idx) => {
               const mins = draftMinutes[idx] ?? 0;
               return (
@@ -1669,7 +1677,7 @@ function DailyGoalSettings() {
                   <span className="block text-[11px] font-bold uppercase tracking-wider text-[color-mix(in_srgb,var(--ink)_60%,transparent)]">
                     {dayName.slice(0, 3)}
                   </span>
-                  <div className="flex items-center justify-center gap-1">
+                  <div className="flex items-center justify-center gap-1.5">
                     <button
                       type="button"
                       onClick={() => stepDay(idx, -30)}
@@ -1685,7 +1693,7 @@ function DailyGoalSettings() {
                       value={hoursDraft[idx] ?? "0"}
                       onChange={(e) => changeDayText(idx, e.target.value)}
                       onBlur={() => blurDay(idx)}
-                      className="input h-7 w-12 px-1 text-center font-mono-num text-xs font-semibold"
+                      className="h-7 w-14 rounded-lg border border-[var(--line)] bg-[var(--surface)] px-1.5 py-0.5 text-center font-mono-num text-xs font-semibold text-[var(--ink)] outline-none transition focus:border-[var(--signal)] focus:ring-2 focus:ring-[var(--signal)]/20"
                     />
                     <button
                       type="button"
@@ -1697,7 +1705,7 @@ function DailyGoalSettings() {
                     </button>
                   </div>
                   <span className="block text-[11px] font-medium text-[color-mix(in_srgb,var(--ink)_60%,transparent)]">
-                    {formatGoalMinutes(mins)}
+                    {formatGoalHoursAndMinutes(mins)}
                   </span>
                 </div>
               );
