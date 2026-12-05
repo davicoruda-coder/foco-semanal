@@ -24,6 +24,7 @@ import { ConfirmDialog } from "@/components/ConfirmDialog";
 import { useRevisao } from "./RevisaoProvider";
 import { FlashcardSideComposer } from "./FlashcardSideComposer";
 import { FlashcardImageLightbox } from "./FlashcardImageLightbox";
+import { FormattedRuleText } from "./FormattedRuleText";
 
 interface FlashcardManagerModalProps {
   materia: MateriaRevisao;
@@ -583,9 +584,10 @@ export function FlashcardManagerModal({
                             </div>
                           )}
                           {card.frente ? (
-                            <p className="whitespace-pre-wrap text-[13px] font-medium text-[var(--ink)] leading-relaxed line-clamp-4">
-                              {card.frente}
-                            </p>
+                            <FormattedRuleText
+                              text={card.frente}
+                              className="text-[13px] font-medium text-[var(--ink)] leading-relaxed line-clamp-4"
+                            />
                           ) : (
                             <p className="text-[11px] italic text-[color-mix(in_srgb,var(--ink)_50%,transparent)]">
                               (Card visual — baseado em imagem)
@@ -619,9 +621,10 @@ export function FlashcardManagerModal({
                             </div>
                           )}
                           {card.verso ? (
-                            <p className="whitespace-pre-wrap text-[13px] text-[var(--ink)] leading-relaxed line-clamp-4">
-                              {card.verso}
-                            </p>
+                            <FormattedRuleText
+                              text={card.verso}
+                              className="text-[13px] text-[var(--ink)] leading-relaxed line-clamp-4"
+                            />
                           ) : (
                             <p className="text-[11px] italic text-[color-mix(in_srgb,var(--ink)_50%,transparent)]">
                               (Card visual — baseado em imagem)

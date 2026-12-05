@@ -17,6 +17,7 @@ import {
 } from "lucide-react";
 import { useApp } from "@/components/AppProvider";
 import { useRevisao } from "@/components/revisao/RevisaoProvider";
+import { FormattedRuleText, MathInlineText } from "./FormattedRuleText";
 import { saveQuizSession } from "@/lib/revisao/quiz-store";
 import type { QuizQuestion, QuizSession } from "@/lib/revisao/quiz-types";
 
@@ -285,9 +286,10 @@ export function QuizRunner({ session: initialSession, onExit, onRestart }: QuizR
 
       {/* Card da Questão */}
       <div className="surface rounded-2xl border border-[var(--line)] p-5 shadow-xs space-y-4">
-        <p className="text-sm sm:text-base font-semibold leading-relaxed text-[var(--ink)]">
-          {currentQ.statement}
-        </p>
+        <FormattedRuleText
+          text={currentQ.statement}
+          className="text-sm sm:text-base font-semibold leading-relaxed text-[var(--ink)]"
+        />
 
         {/* Lista de Alternativas */}
         <div className="space-y-2">
@@ -329,7 +331,7 @@ export function QuizRunner({ session: initialSession, onExit, onRestart }: QuizR
                     <span className="grid size-4 place-items-center rounded-full border border-[var(--line)] text-[10px]" />
                   )}
                 </span>
-                <span className="leading-snug">{opt}</span>
+                <span className="leading-snug"><MathInlineText text={opt} /></span>
               </button>
             );
           })}
@@ -350,9 +352,10 @@ export function QuizRunner({ session: initialSession, onExit, onRestart }: QuizR
               )}
             </div>
 
-            <p className="text-xs text-[color-mix(in_srgb,var(--ink)_80%,transparent)] leading-relaxed">
-              {currentQ.explanation}
-            </p>
+            <FormattedRuleText
+              text={currentQ.explanation}
+              className="text-xs text-[color-mix(in_srgb,var(--ink)_80%,transparent)] leading-relaxed"
+            />
 
             {/* Ações ao errar a questão */}
             {selectedOption !== currentQ.answerIndex && (

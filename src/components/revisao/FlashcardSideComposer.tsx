@@ -21,6 +21,7 @@ import {
 } from "lucide-react";
 import { uploadFlashcardImage } from "@/lib/revisao/image-upload";
 import { FlashcardImageLightbox } from "./FlashcardImageLightbox";
+import { FormattedRuleText, hasMathDelimiters } from "./FormattedRuleText";
 
 export interface FlashcardSideComposerProps {
   side: "frente" | "verso";
@@ -253,6 +254,19 @@ export function FlashcardSideComposer({
           className="w-full resize-none border-0 bg-transparent p-0 text-xs sm:text-[13px] leading-relaxed text-[var(--ink)] placeholder:text-[color-mix(in_srgb,var(--ink)_40%,transparent)] outline-none"
         />
       </div>
+
+      {/* Pré-visualização automática quando houver fórmulas LaTeX ($...$, $$...$$, \(...\)) */}
+      {hasMathDelimiters(textValue) && (
+        <div className="mx-2.5 mb-2 rounded-lg border border-[color-mix(in_srgb,var(--signal)_25%,var(--line))] bg-[color-mix(in_srgb,var(--signal)_5%,var(--surface))] px-2.5 py-2 space-y-1">
+          <span className="block text-[10px] font-semibold uppercase tracking-wider text-[var(--signal)]">
+            Pré-visualização matemática
+          </span>
+          <FormattedRuleText
+            text={textValue}
+            className="text-xs sm:text-[13px] text-[var(--ink)] leading-relaxed"
+          />
+        </div>
+      )}
 
       {/* Estado de Envio da Imagem (Loader) */}
       {uploading && (

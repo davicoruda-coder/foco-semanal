@@ -14,6 +14,7 @@ import {
   Bot,
 } from "lucide-react";
 import { useRevisao } from "./RevisaoProvider";
+import { FormattedRuleText } from "./FormattedRuleText";
 
 const MAX_GENERATIONS_PER_DAY = 15;
 const MIN_TEXT_LENGTH = 15;
@@ -373,13 +374,15 @@ export function AIFlashcardGenerator({
                     <Check size={12} />
                   </button>
                   <div className="flex-1 min-w-0 space-y-1.5">
-                    <p className="text-xs font-semibold text-[var(--ink)] leading-relaxed break-words [overflow-wrap:anywhere]">
-                      {card.frente}
-                    </p>
+                    <FormattedRuleText
+                      text={card.frente}
+                      className="text-xs font-semibold text-[var(--ink)] leading-relaxed"
+                    />
                     <div className="border-t border-[var(--line)]/50 pt-1.5">
-                      <p className="text-[11px] text-[color-mix(in_srgb,var(--ink)_70%,transparent)] leading-relaxed break-words [overflow-wrap:anywhere]">
-                        {card.verso}
-                      </p>
+                      <FormattedRuleText
+                        text={card.verso}
+                        className="text-[11px] text-[color-mix(in_srgb,var(--ink)_70%,transparent)] leading-relaxed"
+                      />
                     </div>
                   </div>
                 </div>

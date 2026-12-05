@@ -26,6 +26,7 @@ import {
 } from "lucide-react";
 import { useRevisao } from "./RevisaoProvider";
 import { ImagePasteArea } from "./ImagePasteArea";
+import { FormattedRuleText } from "./FormattedRuleText";
 
 const MIN_TEXT_LENGTH = 10;
 const MAX_TEXT_LENGTH = 12000;
@@ -754,9 +755,10 @@ export function TiraDuvidas() {
             color="var(--signal)"
             defaultOpen
           >
-            <p className={`text-[var(--ink)] whitespace-pre-line break-words [overflow-wrap:anywhere] ${contentTextClass}`}>
-              {resposta.explicacao}
-            </p>
+            <FormattedRuleText
+              text={resposta.explicacao}
+              className={`text-[var(--ink)] ${contentTextClass}`}
+            />
             <div className="mt-2.5">
               <CopyButton text={resposta.explicacao} />
             </div>
@@ -1013,20 +1015,20 @@ export function TiraDuvidas() {
                         <CopyButton text={item.resposta.explicacao} />
                       </div>
 
-                      <p
-                        className={`text-[var(--ink)] whitespace-pre-line break-words [overflow-wrap:anywhere] ${contentTextClass}`}
-                      >
-                        {item.resposta.explicacao}
-                      </p>
+                      <FormattedRuleText
+                        text={item.resposta.explicacao}
+                        className={`text-[var(--ink)] ${contentTextClass}`}
+                      />
 
                       {item.resposta.exemplo_adicional && (
                         <div className="mt-2.5 rounded-md bg-[color-mix(in_srgb,var(--accent-2)_10%,var(--surface))] border border-[var(--accent-2)]/25 p-3 text-xs text-[var(--ink)] space-y-1">
                           <span className="font-semibold text-[var(--accent-2)] block">
                             💡 Exemplo Prático Adicional:
                           </span>
-                          <p className={`whitespace-pre-line ${contentTextClass}`}>
-                            {item.resposta.exemplo_adicional}
-                          </p>
+                          <FormattedRuleText
+                            text={item.resposta.exemplo_adicional}
+                            className={`text-[var(--ink)] ${contentTextClass}`}
+                          />
                         </div>
                       )}
 
