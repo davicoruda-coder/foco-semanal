@@ -3,13 +3,16 @@
 import { useEffect, useMemo, useState } from "react";
 import {
   AlertTriangle,
+  ArrowRight,
   BarChart3,
   CheckCircle2,
   ChevronDown,
   ChevronUp,
   ChevronsUpDown,
   Clock,
+  CornerDownRight,
   FileText,
+  Link2,
   Minus,
   Pause,
   Pencil,
@@ -56,6 +59,28 @@ import {
 } from "@/lib/utils";
 import { SubjectResources } from "@/components/SubjectResources";
 import { CycleArchitectModal } from "@/components/CycleArchitectModal";
+import {
+  getQueuedAfterSubject,
+  readSubjectSuccession,
+  removeSubjectFromSuccession,
+  setSubjectSuccession,
+  SUCCESSION_EVENT,
+  SUCCESSION_STORAGE_KEY,
+  writeSubjectSuccession,
+  type SubjectSuccessionMap,
+} from "@/lib/subject-succession";
+
+type MateriasTab = "ativas" | "proximas" | "inativas";
+
+type PendingSuccessionPrompt = {
+  title: string;
+  message: string;
+  confirmLabel: string;
+  cancelLabel: string;
+  sourceId: string;
+  successorId: string;
+  pauseSource: boolean;
+};
 
 type DraftFreq = {
   mode: "all" | "days";
@@ -875,6 +900,14 @@ export default function MateriasPage() {
   });
   const [architectModalOpen, setArchitectModalOpen] = useState(false);
   const [architectAppliedNotice, setArchitectAppliedNotice] = useState<string | null>(null);
+  const [activeTab, setActiveTab] = useState<MateriasTab>("ativas");
+  const [successionMap, setSuccessionMap] = useState<SubjectSuccessionMap>(() =>
+    readSubjectSuccession(),
+  );
+  const [linkDraftSubjectId, setLinkDraftSubjectId] = useState("");
+  const [linkDraftTargetId, setLinkDraftTargetId] = useState("");
+  const [successionPrompt, setSuccessionPrompt] =
+    useState<PendingSuccessionPrompt | null>(null);
 
   useEffect(() => {
     if (!architectAppliedNotice) return;
@@ -906,6 +939,19 @@ export default function MateriasPage() {
   }, []);
 
   useEffect(() => {
+    const syncSuccession = () => setSuccessionMap(readSubjectSuccession());
+    const onStorage = (e: StorageEvent) => {
+      if (e.key === SUCCESSION_STORAGE_KEY) syncSuccession();
+    };
+    window.addEventListener(SUCCESSION_EVENT, syncSuccession);
+    window.addEventListener("storage", onStorage);
+    return () => {
+      window.removeEventListener(SUCCESSION_EVENT, syncSuccession);
+      window.removeEventListener("storage", onStorage);
+    };
+  }, []);
+
+  useEffect(() => {
     if (!pendingDelete) return;
     document
       .getElementById(`delete-confirm-${pendingDelete.id}`)
@@ -913,6 +959,30 @@ export default function MateriasPage() {
   }, [pendingDelete]);
 
   const subjects = [...data.subjects].sort((a, b) => a.cycle_order - b.cycle_order);
+  const subjectById = new Map(subjects.map((s) => [s.id, s]));
+  const activeSubjects = subjects.filter((s) => s.active !== false);
+  const inactiveSubjects = subjects.filter((s) => s.active === false);
+  const queuedSubjects = [...inactiveSubjects]
+    .filter((s) => {
+      const targetId = successionMap[s.id];
+      return Boolean(targetId && subjectById.has(targetId));
+    })
+    .sort((a, b) => {
+      const targetA = subjectById.get(successionMap[a.id]);
+      const targetB = subjectById.get(successionMap[b.id]);
+      const orderDiff = (targetA?.cycle_order ?? 9999) - (targetB?.cycle_order ?? 9999);
+      if (orderDiff !== 0) return orderDiff;
+      return a.cycle_order - b.cycle_order;
+    });
+  const unlinkedInactiveSubjects = inactiveSubjects.filter(
+    (s) => !queuedSubjects.some((q) => q.id === s.id),
+  );
+  const displayedSubjects =
+    activeTab === "ativas"
+      ? activeSubjects
+      : activeTab === "proximas"
+        ? queuedSubjects
+        : inactiveSubjects;
 
   function toggleExpanded(id: string) {
     setExpandedIds((prev) => ({
@@ -922,8 +992,8 @@ export default function MateriasPage() {
   }
 
   function expandAll() {
-    const all: Record<string, boolean> = {};
-    subjects.forEach((s) => {
+    const all: Record<string, boolean> = { ...expandedIds };
+    displayedSubjects.forEach((s) => {
       all[s.id] = true;
     });
     setExpandedIds(all);
@@ -933,7 +1003,9 @@ export default function MateriasPage() {
     setExpandedIds({});
   }
 
-  const allExpanded = subjects.length > 0 && subjects.every((s) => expandedIds[s.id]);
+  const allExpanded =
+    displayedSubjects.length > 0 &&
+    displayedSubjects.every((s) => expandedIds[s.id]);
 
   function move(id: string, dir: -1 | 1) {
     setData((prev) => {
@@ -942,11 +1014,21 @@ export default function MateriasPage() {
         if (byOrder !== 0) return byOrder;
         return a.name.localeCompare(b.name, "pt-BR");
       });
-      const idx = list.findIndex((s) => s.id === id);
-      const swap = idx + dir;
-      if (idx < 0 || swap < 0 || swap >= list.length) return prev;
+      const activeIndices = list
+        .map((s, i) => (s.active !== false ? i : -1))
+        .filter((i) => i >= 0);
+      const activePos = activeIndices.findIndex((i) => list[i]?.id === id);
+      const targetActivePos = activePos + dir;
+      if (
+        activePos < 0 ||
+        targetActivePos < 0 ||
+        targetActivePos >= activeIndices.length
+      ) {
+        return prev;
+      }
 
-      // Troca posição na lista e reindexa 0…n-1 (funciona mesmo com cycle_order duplicado).
+      const idx = activeIndices[activePos];
+      const swap = activeIndices[targetActivePos];
       const reordered = [...list];
       const tmp = reordered[idx];
       reordered[idx] = reordered[swap];
@@ -961,6 +1043,113 @@ export default function MateriasPage() {
         })),
       };
     });
+  }
+
+  function updateSuccession(queuedId: string, targetId: string | null) {
+    setSuccessionMap(setSubjectSuccession(queuedId, targetId));
+  }
+
+  function activateSuccessorInPlace(
+    sourceId: string,
+    successorId: string,
+    pauseSource: boolean,
+  ) {
+    setData((prev) => {
+      const sorted = [...prev.subjects].sort((a, b) => {
+        const byOrder = a.cycle_order - b.cycle_order;
+        if (byOrder !== 0) return byOrder;
+        return a.name.localeCompare(b.name, "pt-BR");
+      });
+      const source = sorted.find((s) => s.id === sourceId);
+      const successor = sorted.find((s) => s.id === successorId);
+      if (!source || !successor) return prev;
+
+      const withoutSuccessor = sorted.filter((s) => s.id !== successorId);
+      const sourceIdx = withoutSuccessor.findIndex((s) => s.id === sourceId);
+      const insertIdx = sourceIdx >= 0 ? sourceIdx : withoutSuccessor.length;
+
+      const updatedSuccessor: Subject = {
+        ...successor,
+        active: true,
+        status: "prox",
+        cycle_done: 0,
+      };
+      const nextList = [
+        ...withoutSuccessor.slice(0, insertIdx),
+        updatedSuccessor,
+        ...withoutSuccessor.slice(insertIdx),
+      ].map((s, i) => ({
+        ...s,
+        active: pauseSource && s.id === sourceId ? false : s.active,
+        cycle_order: i,
+      }));
+
+      return {
+        ...prev,
+        subjects: nextList,
+      };
+    });
+
+    const nextMap = { ...readSubjectSuccession() };
+    delete nextMap[successorId];
+    if (pauseSource) {
+      for (const [qid, tid] of Object.entries(nextMap)) {
+        if (tid === sourceId) nextMap[qid] = successorId;
+      }
+    }
+    setSuccessionMap(writeSubjectSuccession(nextMap));
+  }
+
+  function openSwapPrompt(source: Subject, successor: Subject, pauseSource: boolean) {
+    setSuccessionPrompt({
+      title: pauseSource
+        ? `Trocar “${source.name}” por “${successor.name}”?`
+        : `Ativar “${successor.name}” no ciclo?`,
+      message: pauseSource
+        ? `“${source.name}” será pausada e “${successor.name}” assumirá a posição dela no ciclo.`
+        : `Você pausou “${source.name}”. “${successor.name}” estava programada para entrar depois dela.\n\nDeseja ativar “${successor.name}” agora na posição de “${source.name}”?`,
+      confirmLabel: pauseSource ? `Trocar para ${successor.name}` : "Sim, ativar agora",
+      cancelLabel: pauseSource ? "Cancelar" : "Manter pausada",
+      sourceId: source.id,
+      successorId: successor.id,
+      pauseSource,
+    });
+  }
+
+  function handleToggleSubjectActive(s: Subject) {
+    const isActive = s.active !== false;
+    if (!isActive) {
+      updateSuccession(s.id, null);
+      upsertSubject({ ...s, active: true });
+      return;
+    }
+
+    const queued = getQueuedAfterSubject(s.id, subjects, successionMap);
+    upsertSubject({ ...s, active: false });
+    if (queued.length > 0) {
+      openSwapPrompt(s, queued[0], false);
+    }
+  }
+
+  function handleProgressSave(s: Subject, nextProgress: ProgressTracker | undefined) {
+    const wasComplete = s.progress ? progressPercent(s.progress) >= 100 : false;
+    const nowComplete = nextProgress ? progressPercent(nextProgress) >= 100 : false;
+    upsertSubject({ ...s, progress: nextProgress });
+
+    if (s.active !== false && !wasComplete && nowComplete) {
+      const queued = getQueuedAfterSubject(s.id, subjects, successionMap);
+      if (queued.length > 0) {
+        setSuccessionPrompt({
+          title: `“${s.name}” chegou a 100%!`,
+          message: `Você concluiu o progresso de “${s.name}”. Deseja pausá-la e ativar “${queued[0].name}” no lugar dela no ciclo?`,
+          confirmLabel: `Trocar para ${queued[0].name}`,
+          cancelLabel: "Manter como está",
+          sourceId: s.id,
+          successorId: queued[0].id,
+          pauseSource: true,
+        });
+      }
+    }
   }
 
   function freqForSubject(s: Subject): DraftFreq {
@@ -991,7 +1180,8 @@ export default function MateriasPage() {
             Matérias
           </h1>
           <p className="text-xs text-[color-mix(in_srgb,var(--ink)_55%,transparent)]">
-            {subjects.length} {subjects.length === 1 ? "matéria cadastrada" : "matérias cadastradas"} no ciclo
+            {activeSubjects.length} {activeSubjects.length === 1 ? "ativa no ciclo" : "ativas no ciclo"}
+            {inactiveSubjects.length > 0 && ` · ${inactiveSubjects.length} ${inactiveSubjects.length === 1 ? "inativa" : "inativas"}`}
           </p>
         </div>
 
@@ -1005,7 +1195,7 @@ export default function MateriasPage() {
             <Sparkles size={14} strokeWidth={2.3} />
             <span>Arquiteto de Ciclo</span>
           </button>
-          {subjects.length > 0 && (
+          {displayedSubjects.length > 0 && (
             <button
               type="button"
               onClick={allExpanded ? collapseAll : expandAll}
@@ -1175,9 +1365,143 @@ export default function MateriasPage() {
         )}
       </form>
 
+      {/* Abas de organização do ciclo */}
+      <div
+        role="tablist"
+        aria-label="Filtrar matérias por estado"
+        className="mt-6 flex flex-wrap items-center justify-between gap-3"
+      >
+        <div className="inline-flex flex-wrap items-center gap-1 rounded-full border border-[var(--line)] bg-[var(--mist)] p-1 shadow-2xs">
+          {(
+            [
+              { id: "ativas", label: "Ativas", count: activeSubjects.length },
+              { id: "proximas", label: "Próximas", count: queuedSubjects.length },
+              { id: "inativas", label: "Inativas", count: inactiveSubjects.length },
+            ] as const
+          ).map((tab) => {
+            const selected = activeTab === tab.id;
+            return (
+              <button
+                key={tab.id}
+                type="button"
+                role="tab"
+                aria-selected={selected}
+                onClick={() => setActiveTab(tab.id)}
+                className={`inline-flex items-center gap-1.5 rounded-full px-3 py-1.5 text-xs font-semibold transition cursor-pointer ${
+                  selected
+                    ? "bg-[var(--surface)] text-[var(--ink)] shadow-xs ring-1 ring-black/[0.05] dark:ring-white/[0.08]"
+                    : "text-[color-mix(in_srgb,var(--ink)_60%,transparent)] hover:text-[var(--ink)]"
+                }`}
+              >
+                <span>{tab.label}</span>
+                <span
+                  className={`rounded-full px-1.5 py-0.2 text-[10px] font-mono-num font-bold ${
+                    selected
+                      ? "bg-[var(--signal-soft)] text-[var(--signal)]"
+                      : "bg-[color-mix(in_srgb,var(--ink)_8%,transparent)] text-[color-mix(in_srgb,var(--ink)_65%,transparent)]"
+                  }`}
+                >
+                  {tab.count}
+                </span>
+              </button>
+            );
+          })}
+        </div>
+
+        {activeTab === "ativas" && queuedSubjects.length > 0 && (
+          <button
+            type="button"
+            onClick={() => setActiveTab("proximas")}
+            className="inline-flex items-center gap-1.5 text-xs font-medium text-[var(--signal)] hover:underline cursor-pointer"
+          >
+            <Link2 size={13} />
+            <span>
+              {queuedSubjects.length}{" "}
+              {queuedSubjects.length === 1
+                ? "matéria programada na fila"
+                : "matérias programadas na fila"}
+            </span>
+          </button>
+        )}
+      </div>
+
+      {/* Vinculador rápido dentro da aba Próximas */}
+      {activeTab === "proximas" &&
+        unlinkedInactiveSubjects.length > 0 &&
+        activeSubjects.length > 0 && (
+          <div className="surface mt-3 flex flex-wrap items-center gap-2 p-3 text-xs">
+            <span className="inline-flex items-center gap-1.5 font-semibold text-[var(--ink)]">
+              <Link2 size={14} className="text-[var(--signal)]" />
+              <span>Programar entrada:</span>
+            </span>
+            <select
+              aria-label="Selecionar matéria inativa"
+              value={linkDraftSubjectId}
+              onChange={(e) => setLinkDraftSubjectId(e.target.value)}
+              className="rounded-lg border border-[var(--line)] bg-[var(--surface)] px-2.5 py-1.5 text-xs font-medium text-[var(--ink)] focus:border-[var(--signal)] focus:outline-none"
+            >
+              <option value="">Escolha a matéria pausada...</option>
+              {unlinkedInactiveSubjects.map((sub) => (
+                <option key={sub.id} value={sub.id}>
+                  {sub.name}
+                </option>
+              ))}
+            </select>
+            <span className="text-[color-mix(in_srgb,var(--ink)_60%,transparent)]">
+              entra após
+            </span>
+            <select
+              aria-label="Selecionar matéria ativa anterior"
+              value={linkDraftTargetId}
+              onChange={(e) => setLinkDraftTargetId(e.target.value)}
+              className="rounded-lg border border-[var(--line)] bg-[var(--surface)] px-2.5 py-1.5 text-xs font-medium text-[var(--ink)] focus:border-[var(--signal)] focus:outline-none"
+            >
+              <option value="">Escolha a matéria ativa...</option>
+              {activeSubjects.map((sub) => (
+                <option key={sub.id} value={sub.id}>
+                  {sub.name}
+                </option>
+              ))}
+            </select>
+            <button
+              type="button"
+              disabled={!linkDraftSubjectId || !linkDraftTargetId}
+              onClick={() => {
+                if (!linkDraftSubjectId || !linkDraftTargetId) return;
+                updateSuccession(linkDraftSubjectId, linkDraftTargetId);
+                setLinkDraftSubjectId("");
+                setLinkDraftTargetId("");
+              }}
+              className="btn btn-primary btn-sm ml-auto cursor-pointer disabled:opacity-45"
+            >
+              Vincular
+            </button>
+          </div>
+        )}
+
+      {/* Empty states por aba */}
+      {displayedSubjects.length === 0 && (
+        <div className="surface mt-4 p-6 text-center space-y-2">
+          <p className="text-sm font-semibold text-[var(--ink)]">
+            {activeTab === "ativas"
+              ? "Nenhuma matéria ativa no ciclo"
+              : activeTab === "proximas"
+                ? "Nenhuma matéria na fila de sucessão ainda"
+                : "Nenhuma matéria inativa"}
+          </p>
+          <p className="text-xs text-[color-mix(in_srgb,var(--ink)_65%,transparent)] max-w-md mx-auto leading-relaxed">
+            {activeTab === "ativas"
+              ? "Ative uma matéria pausada ou cadastre uma nova acima para rodar o ciclo no Hoje."
+              : activeTab === "proximas"
+                ? "Pause uma matéria que deseja deixar na reserva (ou vá em Inativas) e defina após qual matéria ativa ela deve entrar — por exemplo: depois de “Comunicação e Emocional” entrar “Ethical Hacking”."
+                : "Quando você pausar uma matéria em Configurações, ela aparece aqui separada das matérias ativas."}
+          </p>
+        </div>
+      )}
+
       {/* Lista de Matérias com Accordion */}
-      <ul className="mt-6 space-y-3">
-        {subjects.map((s, idx) => {
+      <ul className="mt-4 space-y-3">
+        {displayedSubjects.map((s, idx) => {
           const freq = freqForSubject(s);
           const free = Boolean(s.is_free);
           const isActive = s.active !== false;
@@ -1194,13 +1518,18 @@ export default function MateriasPage() {
               hasRotItems &&
                 rot?.items.some((it) => it.name && isDeckPaused(it.name, pausedDecks)),
             );
+          const queuedAfterThis = isActive
+            ? getQueuedAfterSubject(s.id, subjects, successionMap)
+            : [];
+          const targetId = !isActive ? successionMap[s.id] ?? "" : "";
+          const targetSubject = targetId ? subjectById.get(targetId) ?? null : null;
 
           return (
             <li
               key={s.id}
               className={`surface overflow-hidden rounded-[var(--radius)] transition-all ${
                 !isActive
-                  ? "border-[color-mix(in_srgb,var(--line)_80%,transparent)] bg-[color-mix(in_srgb,var(--mist)_45%,var(--surface))] opacity-75 hover:opacity-100 shadow-none"
+                  ? "border-[color-mix(in_srgb,var(--line)_80%,transparent)] bg-[color-mix(in_srgb,var(--mist)_45%,var(--surface))] opacity-85 hover:opacity-100 shadow-none"
                   : free
                   ? freeRowClass()
                   : statusRowClass(s.status)
@@ -1211,41 +1540,42 @@ export default function MateriasPage() {
                 <div className="flex items-center justify-between gap-2.5">
                   {/* Lado Esquerdo: Posição, Ícone, Nome */}
                   <div className="flex min-w-0 flex-1 items-center gap-2.5">
-                    {/* Botões rápidos de subir/descer (compactos) */}
-                    <div className="flex flex-col items-center -my-1 shrink-0 text-[color-mix(in_srgb,var(--ink)_40%,transparent)]">
-                      <button
-                        type="button"
-                        onClick={(e) => {
-                          e.stopPropagation();
-                          move(s.id, -1);
-                        }}
-                        disabled={!isActive || idx === 0}
-                        aria-label={`Subir ${s.name}`}
-                        title="Subir na ordem base do ciclo"
-                        className="rounded p-0.5 hover:bg-[var(--mist)] hover:text-[var(--ink)] disabled:opacity-20 transition"
-                      >
-                        <ChevronUp size={13} strokeWidth={2.5} />
-                      </button>
-                      <span
-                        className="text-[10px] font-mono-num font-semibold leading-none opacity-50 cursor-help"
-                        title="Ordem base do ciclo: define a preferência de partida e desempate no rodízio"
-                      >
-                        {idx + 1}
-                      </span>
-                      <button
-                        type="button"
-                        onClick={(e) => {
-                          e.stopPropagation();
-                          move(s.id, 1);
-                        }}
-                        disabled={!isActive || idx === subjects.length - 1}
-                        aria-label={`Descer ${s.name}`}
-                        title="Descer na ordem base do ciclo"
-                        className="rounded p-0.5 hover:bg-[var(--mist)] hover:text-[var(--ink)] disabled:opacity-20 transition"
-                      >
-                        <ChevronDown size={13} strokeWidth={2.5} />
-                      </button>
-                    </div>
+                    {activeTab === "ativas" && (
+                      <div className="flex flex-col items-center -my-1 shrink-0 text-[color-mix(in_srgb,var(--ink)_40%,transparent)]">
+                        <button
+                          type="button"
+                          onClick={(e) => {
+                            e.stopPropagation();
+                            move(s.id, -1);
+                          }}
+                          disabled={idx === 0}
+                          aria-label={`Subir ${s.name}`}
+                          title="Subir na ordem base do ciclo"
+                          className="rounded p-0.5 hover:bg-[var(--mist)] hover:text-[var(--ink)] disabled:opacity-20 transition"
+                        >
+                          <ChevronUp size={13} strokeWidth={2.5} />
+                        </button>
+                        <span
+                          className="text-[10px] font-mono-num font-semibold leading-none opacity-50 cursor-help"
+                          title="Ordem base do ciclo: define a preferência de partida e desempate no rodízio"
+                        >
+                          {idx + 1}
+                        </span>
+                        <button
+                          type="button"
+                          onClick={(e) => {
+                            e.stopPropagation();
+                            move(s.id, 1);
+                          }}
+                          disabled={idx === displayedSubjects.length - 1}
+                          aria-label={`Descer ${s.name}`}
+                          title="Descer na ordem base do ciclo"
+                          className="rounded p-0.5 hover:bg-[var(--mist)] hover:text-[var(--ink)] disabled:opacity-20 transition"
+                        >
+                          <ChevronDown size={13} strokeWidth={2.5} />
+                        </button>
+                      </div>
+                    )}
 
                     {/* Ícone da Matéria */}
                     <div className={`shrink-0 ${!isActive ? "opacity-75 grayscale-[25%]" : ""}`}>
@@ -1421,6 +1751,88 @@ export default function MateriasPage() {
                     </span>
                   )}
                 </div>
+
+                {/* Correlação inline de sucessão */}
+                {isActive && queuedAfterThis.length > 0 && (
+                  <div className="flex flex-wrap items-center justify-between gap-2 border-t border-[var(--line)]/50 pt-2 pl-8 sm:pl-9 text-xs">
+                    <div className="flex flex-wrap items-center gap-1.5 min-w-0">
+                      <CornerDownRight size={13} className="text-[var(--signal)] shrink-0" />
+                      <span className="text-[color-mix(in_srgb,var(--ink)_65%,transparent)]">
+                        Depois entra:
+                      </span>
+                      <span className="font-semibold text-[var(--ink)] truncate">
+                        {queuedAfterThis.map((q) => q.name).join(" → ")}
+                      </span>
+                    </div>
+                    <button
+                      type="button"
+                      onClick={(e) => {
+                        e.stopPropagation();
+                        openSwapPrompt(s, queuedAfterThis[0], true);
+                      }}
+                      className="inline-flex items-center gap-1 rounded-full bg-[var(--signal-soft)] px-2.5 py-0.5 text-[11px] font-semibold text-[var(--signal)] hover:opacity-90 transition cursor-pointer shrink-0"
+                    >
+                      <ArrowRight size={11} />
+                      <span>Trocar agora</span>
+                    </button>
+                  </div>
+                )}
+
+                {!isActive && (
+                  <div
+                    className="flex flex-wrap items-center justify-between gap-2 border-t border-[var(--line)]/50 pt-2 text-xs"
+                    onClick={(e) => e.stopPropagation()}
+                  >
+                    <div className="flex flex-wrap items-center gap-2 min-w-0">
+                      <span className="inline-flex items-center gap-1 text-[color-mix(in_srgb,var(--ink)_65%,transparent)] font-medium">
+                        <Link2 size={12} className="text-[var(--signal)] shrink-0" />
+                        <span>Entrar após:</span>
+                      </span>
+                      <select
+                        aria-label={`Entrar após qual matéria para ${s.name}`}
+                        value={targetId}
+                        onChange={(e) =>
+                          updateSuccession(s.id, e.target.value || null)
+                        }
+                        className="rounded-lg border border-[var(--line)] bg-[var(--surface)] px-2 py-1 text-xs font-medium text-[var(--ink)] focus:border-[var(--signal)] focus:outline-none max-w-[220px]"
+                      >
+                        <option value="">Sem vínculo (apenas pausada)</option>
+                        {activeSubjects.map((act) => (
+                          <option key={act.id} value={act.id}>
+                            {act.name}
+                          </option>
+                        ))}
+                        {targetSubject && targetSubject.active === false && (
+                          <option value={targetSubject.id}>
+                            {targetSubject.name} (pausada)
+                          </option>
+                        )}
+                      </select>
+                    </div>
+
+                    <div className="flex items-center gap-1.5 shrink-0">
+                      {targetSubject && targetSubject.active !== false ? (
+                        <button
+                          type="button"
+                          onClick={() => openSwapPrompt(targetSubject, s, true)}
+                          className="inline-flex items-center gap-1 rounded-full bg-[var(--signal-soft)] px-2.5 py-1 text-[11px] font-semibold text-[var(--signal)] hover:opacity-90 transition cursor-pointer"
+                        >
+                          <ArrowRight size={11} />
+                          <span>Assumir vaga</span>
+                        </button>
+                      ) : (
+                        <button
+                          type="button"
+                          onClick={() => handleToggleSubjectActive(s)}
+                          className="inline-flex items-center gap-1 rounded-full bg-[var(--signal-soft)] px-2.5 py-1 text-[11px] font-semibold text-[var(--signal)] hover:opacity-90 transition cursor-pointer"
+                        >
+                          <Play size={10} fill="currentColor" />
+                          <span>Ativar agora</span>
+                        </button>
+                      )}
+                    </div>
+                  </div>
+                )}
               </div>
 
               {/* CORPO EXPANDIDO (Configurações detalhadas da matéria) */}
@@ -1716,7 +2128,7 @@ export default function MateriasPage() {
                     <div className="flex flex-wrap items-center gap-2.5 pt-1">
                       <ProgressEditor
                         progress={s.progress}
-                        onSave={(progress) => upsertSubject({ ...s, progress })}
+                        onSave={(progress) => handleProgressSave(s, progress)}
                       />
                       {!free && (
                         <RotationEditor
@@ -1769,6 +2181,7 @@ export default function MateriasPage() {
                               className="btn ml-auto border-[var(--warn)] bg-[color-mix(in_srgb,var(--warn)_12%,var(--surface))] text-[var(--warn)]"
                               onClick={() => {
                                 deleteSubject(s.id);
+                                setSuccessionMap(removeSubjectFromSuccession(s.id));
                                 setFreqDrafts((prev) => {
                                   const next = { ...prev };
                                   delete next[s.id];
@@ -1791,7 +2204,7 @@ export default function MateriasPage() {
                                 ? "text-[color-mix(in_srgb,var(--ink)_75%,transparent)] hover:text-[var(--ink)]"
                                 : "btn-primary shadow-xs"
                             }`}
-                            onClick={() => upsertSubject({ ...s, active: !isActive })}
+                            onClick={() => handleToggleSubjectActive(s)}
                             title={
                               isActive
                                 ? "Pausar matéria (não aparecerá no ciclo até ser reativada)"
@@ -1888,6 +2301,26 @@ export default function MateriasPage() {
           }}
         />
       )}
+
+      <ConfirmDialog
+        open={successionPrompt !== null}
+        title={successionPrompt?.title ?? ""}
+        message={successionPrompt?.message ?? ""}
+        confirmLabel={successionPrompt?.confirmLabel ?? "Ativar"}
+        cancelLabel={successionPrompt?.cancelLabel ?? "Cancelar"}
+        confirmVariant="signal"
+        onConfirm={() => {
+          if (successionPrompt) {
+            activateSuccessorInPlace(
+              successionPrompt.sourceId,
+              successionPrompt.successorId,
+              successionPrompt.pauseSource,
+            );
+          }
+          setSuccessionPrompt(null);
+        }}
+        onCancel={() => setSuccessionPrompt(null)}
+      />
     </div>
   );
 }
