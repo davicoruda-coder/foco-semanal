@@ -789,6 +789,55 @@ export async function deleteFlashcardsBatch(
   return true;
 }
 
+/**
+ * Renomeia a disciplina dos flashcards vinculados a um deck:
+ * - cards de caderno → atualiza a disciplina das questões vinculadas;
+ * - cards de IA/manual → atualiza a coluna disciplina dos flashcards.
+ * Processa em chunks de 100.
+ */
+export async function renameDeckCards(
+  questaoIds: string[],
+  flashcardIds: string[],
+  novoNome: string,
+): Promise<boolean> {
+  const disciplina = clampText(novoNome, 100);
+  const uniqueQuestaoIds = Array.from(new Set(questaoIds.filter(Boolean)));
+  const uniqueFlashcardIds = Array.from(new Set(flashcardIds.filter(Boolean)));
+  if (
+    !disciplina ||
+    (uniqueQuestaoIds.length === 0 && uniqueFlashcardIds.length === 0)
+  ) {
+    return true;
+  }
+
+  const auth = await getAuthedClient();
+  if (!auth) return false;
+
+  const CHUNK_SIZE = 100;
+  try {
+    for (let i = 0; i < uniqueQuestaoIds.length; i += CHUNK_SIZE) {
+      const { error } = await auth.supabase
+        .from("questoes_caderno")
+        .update({ disciplina })
+        .eq("user_id", auth.userId)
+        .in("id", uniqueQuestaoIds.slice(i, i + CHUNK_SIZE));
+      assertOk("rename deck questoes", error);
+    }
+    for (let i = 0; i < uniqueFlashcardIds.length; i += CHUNK_SIZE) {
+      const { error } = await auth.supabase
+        .from("flashcards")
+        .update({ disciplina })
+        .eq("user_id", auth.userId)
+        .in("id", uniqueFlashcardIds.slice(i, i + CHUNK_SIZE));
+      assertOk("rename deck flashcards", error);
+    }
+    return true;
+  } catch (err) {
+    console.warn("[revisao] rename deck cards:", err);
+    return false;
+  }
+}
+
 /** Cria um flashcard manual para uma matéria (opcionalmente com imagens e/ou vinculado a uma questão). */
 export async function addFlashcardManual(
   disciplina: string,
@@ -1093,6 +1142,56 @@ export async function deleteMateriaRevisao(id: string): Promise<void> {
       console.warn("[revisao] delete materia supabase:", err);
     }
   }
+}
+
+/**
+ * Renomeia uma matéria de Revisão. Para decks sintéticos (gerados de
+ * matérias do sistema, questões do caderno ou flashcards, cujo id não
+ * existe na lista manual), cria uma matéria manual com o novo nome para
+ * persistir a renomeação.
+ */
+export async function renameMateriaRevisao(
+  id: string,
+  novoNome: string,
+): Promise<MateriaRevisao | null> {
+  const trimmed = novoNome.trim();
+  if (!trimmed) return null;
+
+  const current = await listMateriasRevisao();
+  const existing = current.find((m) => m.id === id);
+
+  // Deck sintético (sys-*, q-*, fc-*): não há entry manual — cria uma nova
+  if (!existing) {
+    return addMateriaRevisao(trimmed);
+  }
+
+  const target: MateriaRevisao = { ...existing, nome: trimmed };
+  const updated = current.map((m) => (m.id === id ? target : m));
+
+  if (typeof window !== "undefined") {
+    localStorage.setItem(LOCAL_STORAGE_KEY_MATERIAS, JSON.stringify(updated));
+  }
+
+  const auth = await getAuthedClient();
+  if (auth) {
+    try {
+      const perfil = await ensurePerfil();
+      const modulos = perfil?.modulos_ativos ?? { revisao: true };
+      await auth.supabase
+        .from("perfis")
+        .update({
+          modulos_ativos: {
+            ...modulos,
+            materias_revisao: updated,
+          },
+        })
+        .eq("user_id", auth.userId);
+    } catch (err) {
+      console.warn("[revisao] rename materia supabase:", err);
+    }
+  }
+
+  return target;
 }
 
 /* ------------------------------------------------------------------ */

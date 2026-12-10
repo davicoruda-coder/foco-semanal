@@ -19,6 +19,7 @@ import {
 } from "lucide-react";
 import type { Flashcard, MateriaRevisao, NivelDominio } from "@/lib/revisao/types";
 import { NIVEL_DOMINIO_LABEL } from "@/lib/revisao/types";
+import { filterDeckCards } from "@/lib/revisao/deck-utils";
 import { DialogFrame } from "@/components/DialogFrame";
 import { ConfirmDialog } from "@/components/ConfirmDialog";
 import { useRevisao } from "./RevisaoProvider";
@@ -29,18 +30,23 @@ import { FormattedRuleText } from "./FormattedRuleText";
 interface FlashcardManagerModalProps {
   materia: MateriaRevisao;
   onClose: () => void;
+  /** Atualiza a matéria em gestão após renomear o deck. */
+  onRenamed: (materia: MateriaRevisao) => void;
 }
 
 export function FlashcardManagerModal({
   materia,
   onClose,
+  onRenamed,
 }: FlashcardManagerModalProps) {
   const {
     allFlashcards,
     updateFlashcard,
     deleteFlashcard,
-    deleteDeckCards,
+    deleteDeckCompletely,
     addFlashcardManual,
+    materias,
+    renameDeck,
   } = useRevisao();
 
   const [search, setSearch] = useState("");
@@ -70,23 +76,23 @@ export function FlashcardManagerModal({
     null,
   );
 
-  // Confirmação de exclusão de TODOS os cards do deck
-  const [pendingWipeAll, setPendingWipeAll] = useState(false);
-  const [wipingAll, setWipingAll] = useState(false);
+  // Confirmação de exclusão completa do deck (cards + matéria + imagens)
+  const [pendingDeleteDeck, setPendingDeleteDeck] = useState(false);
+  const [deletingDeck, setDeletingDeck] = useState(false);
 
-  const materiaNomeLower = materia.nome.toLowerCase();
+  // Renomeação inline do deck (no título do modal)
+  const [renamingDeck, setRenamingDeck] = useState(false);
+  const [renameValue, setRenameValue] = useState("");
+  const [savingRename, setSavingRename] = useState(false);
+  const [renameError, setRenameError] = useState<string | null>(null);
 
-  // Filtrar cartões desta matéria
-  const materiaCards = useMemo(() => {
-    return allFlashcards.filter((c) => {
-      const cardDisciplina = (
-        c.questao?.disciplina ||
-        c.disciplina ||
-        ""
-      ).toLowerCase();
-      return cardDisciplina === materiaNomeLower;
-    });
-  }, [allFlashcards, materiaNomeLower]);
+  const materiaNomeLower = (materia.nome || "").trim().toLowerCase();
+
+  // Filtrar cartões desta matéria (mesma regra de casamento da listagem)
+  const materiaCards = useMemo(
+    () => filterDeckCards(allFlashcards, materiaNomeLower),
+    [allFlashcards, materiaNomeLower],
+  );
 
   // Filtrar pela busca
   const filteredCards = useMemo(() => {
@@ -188,25 +194,72 @@ export function FlashcardManagerModal({
     }
   }
 
-  // Confirmar exclusão de TODOS os cards do deck (inclui imagens do Storage)
-  async function handleConfirmWipeAll() {
-    if (wipingAll) return;
-    setWipingAll(true);
+  // Confirmar exclusão completa do deck: flashcards (com imagens) + matéria
+  async function handleConfirmDeleteDeck() {
+    if (deletingDeck) return;
+    setDeletingDeck(true);
     try {
       const ids = materiaCards.map((c) => c.id);
-      const ok = await deleteDeckCards(ids);
+      const ok = await deleteDeckCompletely(materia, ids);
       if (ok) {
-        setPendingWipeAll(false);
-        setEditingCardId(null);
-        setSuccessNotice(
-          ids.length === 1
-            ? "Flashcard excluído do deck."
-            : `${ids.length} flashcards excluídos do deck.`,
-        );
-        setTimeout(() => setSuccessNotice(null), 3000);
+        setPendingDeleteDeck(false);
+        onClose(); // o deck deixou de existir — fecha o gerenciador
       }
     } finally {
-      setWipingAll(false);
+      setDeletingDeck(false);
+    }
+  }
+
+  // Abrir edição inline do nome do deck
+  function startRenaming() {
+    setRenamingDeck(true);
+    setRenameValue(materia.nome);
+    setRenameError(null);
+  }
+
+  // Cancelar edição do nome
+  function cancelRenaming() {
+    setRenamingDeck(false);
+    setRenameValue("");
+    setRenameError(null);
+  }
+
+  // Salvar novo nome: renomeia matéria, flashcards vinculados e referências
+  // (decks pausados / nomes ocultos) no estado e no Supabase
+  async function handleSaveRename(e: React.FormEvent) {
+    e.preventDefault();
+    if (savingRename) return;
+    const trimmed = renameValue.trim();
+    if (!trimmed) {
+      setRenameError("Digite um nome para o deck.");
+      return;
+    }
+    if (trimmed === (materia.nome || "").trim()) {
+      cancelRenaming(); // nome não mudou
+      return;
+    }
+    const collision = materias.some(
+      (m) =>
+        m.id !== materia.id &&
+        (m.nome || "").trim().toLowerCase() === trimmed.toLowerCase(),
+    );
+    if (collision) {
+      setRenameError("Já existe um deck com este nome.");
+      return;
+    }
+    setSavingRename(true);
+    setRenameError(null);
+    try {
+      const nova = await renameDeck(materia, trimmed);
+      if (nova) {
+        setRenamingDeck(false);
+        setRenameValue("");
+        onRenamed(nova);
+      } else {
+        setRenameError("Não foi possível renomear o deck. Tente novamente.");
+      }
+    } finally {
+      setSavingRename(false);
     }
   }
 
@@ -235,13 +288,77 @@ export function FlashcardManagerModal({
                 <Layers size={18} />
               </div>
               <div className="min-w-0">
-                <h3 id="modal-materia-title" className="font-display text-base sm:text-lg font-bold text-[var(--ink)] truncate">
-                  {materia.nome}
-                </h3>
-                <p className="text-xs text-[color-mix(in_srgb,var(--ink)_60%,transparent)]">
-                  {materiaCards.length}{" "}
-                  {materiaCards.length === 1 ? "flashcard cadastrado" : "flashcards cadastrados"}
-                </p>
+                {renamingDeck ? (
+                  <form
+                    onSubmit={handleSaveRename}
+                    className="flex items-center gap-1.5"
+                  >
+                    <input
+                      type="text"
+                      autoFocus
+                      value={renameValue}
+                      onChange={(e) => {
+                        setRenameValue(e.target.value);
+                        setRenameError(null);
+                      }}
+                      disabled={savingRename}
+                      maxLength={60}
+                      aria-label="Novo nome do deck"
+                      className="w-36 sm:w-52 rounded-[var(--radius-btn)] border border-[var(--signal)]/50 bg-[var(--surface)] px-2.5 py-1 text-sm font-semibold text-[var(--ink)] outline-none focus:border-[var(--signal)] disabled:opacity-60"
+                    />
+                    <button
+                      type="submit"
+                      disabled={savingRename || !renameValue.trim()}
+                      title="Salvar novo nome"
+                      className="rounded p-1 text-[var(--signal)] transition hover:bg-[var(--signal-soft)] disabled:opacity-50"
+                    >
+                      {savingRename ? (
+                        <span className="text-xs font-semibold">...</span>
+                      ) : (
+                        <Check size={15} strokeWidth={2.5} />
+                      )}
+                    </button>
+                    <button
+                      type="button"
+                      onClick={cancelRenaming}
+                      disabled={savingRename}
+                      title="Cancelar renomeação"
+                      className="rounded p-1 text-[color-mix(in_srgb,var(--ink)_50%,transparent)] transition hover:bg-[var(--mist)] hover:text-[var(--ink)] disabled:opacity-50"
+                    >
+                      <X size={15} />
+                    </button>
+                  </form>
+                ) : (
+                  <div className="flex items-center gap-1.5">
+                    <h3
+                      id="modal-materia-title"
+                      className="font-display text-base sm:text-lg font-bold text-[var(--ink)] truncate"
+                    >
+                      {materia.nome}
+                    </h3>
+                    <button
+                      type="button"
+                      onClick={startRenaming}
+                      title="Renomear deck"
+                      aria-label="Renomear deck"
+                      className="p-1 rounded-lg text-[color-mix(in_srgb,var(--ink)_40%,transparent)] transition hover:text-[var(--signal)] hover:bg-[var(--mist)] shrink-0"
+                    >
+                      <Pencil size={13} />
+                    </button>
+                  </div>
+                )}
+                {renamingDeck && renameError ? (
+                  <p className="text-xs font-medium text-red-500 leading-relaxed">
+                    {renameError}
+                  </p>
+                ) : (
+                  <p className="text-xs text-[color-mix(in_srgb,var(--ink)_60%,transparent)]">
+                    {materiaCards.length}{" "}
+                    {materiaCards.length === 1
+                      ? "flashcard cadastrado"
+                      : "flashcards cadastrados"}
+                  </p>
+                )}
               </div>
             </div>
 
@@ -257,18 +374,16 @@ export function FlashcardManagerModal({
                   <span className="sm:hidden">Novo</span>
                 </button>
               )}
-              {materiaCards.length > 0 && (
-                <button
-                  type="button"
-                  onClick={() => setPendingWipeAll(true)}
-                  title="Apagar todos os flashcards deste deck (inclui imagens)"
-                  className="inline-flex items-center gap-1.5 rounded-[var(--radius-btn)] border border-red-500/40 px-2.5 sm:px-3 py-1.5 text-xs font-semibold text-red-500 transition hover:bg-red-500/10 active:scale-95 whitespace-nowrap shrink-0"
-                >
-                  <Trash2 size={14} strokeWidth={2.5} />
-                  <span className="hidden sm:inline">Apagar deck e cards</span>
-                  <span className="sm:hidden">Apagar tudo</span>
-                </button>
-              )}
+              <button
+                type="button"
+                onClick={() => setPendingDeleteDeck(true)}
+                title="Apagar o deck junto com todos os seus flashcards (inclui imagens)"
+                className="inline-flex items-center gap-1.5 rounded-[var(--radius-btn)] border border-red-500/40 px-2.5 sm:px-3 py-1.5 text-xs font-semibold text-red-500 transition hover:bg-red-500/10 active:scale-95 whitespace-nowrap shrink-0"
+              >
+                <Trash2 size={14} strokeWidth={2.5} />
+                <span className="hidden sm:inline">Apagar deck</span>
+                <span className="sm:hidden">Apagar</span>
+              </button>
               <button
                 type="button"
                 onClick={onClose}
@@ -705,18 +820,24 @@ export function FlashcardManagerModal({
         onCancel={() => setPendingDeleteCard(null)}
       />
 
-      {/* Confirmação de exclusão de TODOS os cards do deck */}
+      {/* Confirmação de exclusão completa do deck (junto com todos os cards) */}
       <ConfirmDialog
-        open={pendingWipeAll}
-        title="Apagar deck e todos os cards"
-        message={`Isso exclui permanentemente os ${materiaCards.length} ${
-          materiaCards.length === 1 ? "flashcard" : "flashcards"
-        } deste deck, incluindo o histórico de revisão e as imagens anexadas. Esta ação não pode ser desfeita.`}
-        confirmLabel={wipingAll ? "Excluindo..." : "Excluir tudo"}
+        open={pendingDeleteDeck}
+        title="Apagar deck"
+        message={
+          materiaCards.length > 0
+            ? `Isso apaga o deck "${materia.nome}" junto com ${materiaCards.length} ${
+                materiaCards.length === 1 ? "card" : "cards"
+              }, incluindo o histórico de revisão e as imagens anexadas. Esta ação não pode ser desfeita.`
+            : `Isso apaga o deck "${materia.nome}". Ele não possui cards. Esta ação não pode ser desfeita.`
+        }
+        confirmLabel={deletingDeck ? "Apagando..." : "Apagar deck"}
         cancelLabel="Cancelar"
         confirmVariant="danger"
-        onConfirm={handleConfirmWipeAll}
-        onCancel={() => setPendingWipeAll(false)}
+        onConfirm={handleConfirmDeleteDeck}
+        onCancel={() => {
+          if (!deletingDeck) setPendingDeleteDeck(false);
+        }}
       />
 
       {/* Modal Lightbox para visualização em alta resolução */}

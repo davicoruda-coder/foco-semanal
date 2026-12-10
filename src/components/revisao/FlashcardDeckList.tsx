@@ -17,6 +17,7 @@ import {
   RotateCcw,
 } from "lucide-react";
 import type { Flashcard, MateriaRevisao } from "@/lib/revisao/types";
+import { filterDeckCards } from "@/lib/revisao/deck-utils";
 import { ConfirmDialog } from "@/components/ConfirmDialog";
 import { useRevisao } from "./RevisaoProvider";
 import { FlashcardPlayer } from "./FlashcardPlayer";
@@ -38,7 +39,7 @@ export function FlashcardDeckList() {
     reloadFlashcards,
     materias,
     addMateria,
-    deleteMateria,
+    deleteDeckCompletely,
     isDeckPaused,
     togglePauseDeck,
   } = useRevisao();
@@ -108,13 +109,31 @@ export function FlashcardDeckList() {
     setShowNewMateria(false);
   }
 
-  const [pendingDeleteMateria, setPendingDeleteMateria] =
-    useState<MateriaRevisao | null>(null);
+  // Deck aguardando confirmação de exclusão completa (deck + cards + imagens)
+  const [pendingDeleteDeck, setPendingDeleteDeck] = useState<{
+    materia: MateriaRevisao;
+    cardIds: string[];
+  } | null>(null);
+  const [deletingDeck, setDeletingDeck] = useState(false);
 
-  /* Excluir matéria */
+  /* Abrir confirmação de exclusão do deck (junto com todos os cards) */
   function handleDelete(materia: MateriaRevisao) {
-    setPendingDeleteMateria(materia);
+    const nomeLower = (materia.nome || "").trim().toLowerCase();
+    const cardIds = filterDeckCards(allFlashcards || [], nomeLower).map(
+      (c) => c.id,
+    );
+    setPendingDeleteDeck({ materia, cardIds });
   }
+
+  // Mensagem única da confirmação: informa quantos cards vão junto
+  const pendingCardCount = pendingDeleteDeck?.cardIds.length ?? 0;
+  const pendingDeckNome = pendingDeleteDeck?.materia.nome ?? "";
+  const deleteDeckMessage =
+    pendingCardCount > 0
+      ? `Isso apaga o deck "${pendingDeckNome}" junto com ${pendingCardCount} ${
+          pendingCardCount === 1 ? "card" : "cards"
+        }, incluindo o histórico de revisão e as imagens anexadas. Esta ação não pode ser desfeita.`
+      : `Isso apaga o deck "${pendingDeckNome}". Ele não possui cards. Esta ação não pode ser desfeita.`;
 
   /* Se um deck estiver ativo, renderiza o Player focado */
   if (activeDeck) {
@@ -477,24 +496,16 @@ export function FlashcardDeckList() {
               const isPaused = isDeckPaused(materiaNome);
               const hoje = new Date().toISOString().slice(0, 10);
 
+              // Todos os cards desta matéria (caderno, IA ou manual)
+              const cardsTotal = filterDeckCards(allFlashcards || [], materiaNomeLower);
+
               // Cards agendados para hoje ou antes desta matéria (mesmo se pausado)
-              const cardsAgendadosHoje = (allFlashcards || []).filter((c) => {
-                const discQ = typeof c?.questao?.disciplina === "string" ? c.questao.disciplina.toLowerCase() : "";
-                const discF = typeof c?.disciplina === "string" ? c.disciplina.toLowerCase() : "";
-                const matchesDisc = (discQ && discQ === materiaNomeLower) || (discF && discF === materiaNomeLower);
-                if (!matchesDisc) return false;
-                return !c.proxima_revisao || c.proxima_revisao <= hoje;
-              });
+              const cardsAgendadosHoje = cardsTotal.filter(
+                (c) => !c.proxima_revisao || c.proxima_revisao <= hoje,
+              );
 
               // Cards ativos de hoje (se pausado, fica vazio para não computar pendência diária)
               const cardsHoje = isPaused ? [] : cardsAgendadosHoje;
-
-              // Todos os cards desta matéria (caderno ou IA)
-              const cardsTotal = (allFlashcards || []).filter((c) => {
-                const discQ = typeof c?.questao?.disciplina === "string" ? c.questao.disciplina.toLowerCase() : "";
-                const discF = typeof c?.disciplina === "string" ? c.disciplina.toLowerCase() : "";
-                return (discQ && discQ === materiaNomeLower) || (discF && discF === materiaNomeLower);
-              });
 
               const hasCardsHoje = cardsHoje.length > 0;
               const hasTotalCards = cardsTotal.length > 0;
@@ -547,7 +558,7 @@ export function FlashcardDeckList() {
                         <button
                           type="button"
                           onClick={() => handleDelete(materia)}
-                          title="Remover deck"
+                          title="Apagar deck e todos os seus cards"
                           className="text-[color-mix(in_srgb,var(--ink)_35%,transparent)] hover:text-[var(--warn)] p-1.5 rounded-lg hover:bg-[var(--mist)] transition"
                         >
                           <Trash2 size={14} />
@@ -687,20 +698,30 @@ export function FlashcardDeckList() {
       </section>
 
 
-      {/* Diálogo de confirmação de exclusão */}
+      {/* Confirmação de exclusão completa do deck (junto com todos os cards) */}
       <ConfirmDialog
-        open={pendingDeleteMateria !== null}
-        title="Remover deck"
-        message={`Deseja remover o deck "${pendingDeleteMateria?.nome}"? Seus flashcards serão preservados. Para excluí-los de vez, abra o botão "Gerenciar" do deck e use "Apagar deck e cards".`}
-        confirmLabel="Remover"
+        open={pendingDeleteDeck !== null}
+        title="Apagar deck"
+        message={deleteDeckMessage}
+        confirmLabel={deletingDeck ? "Apagando..." : "Apagar deck"}
         cancelLabel="Cancelar"
         confirmVariant="danger"
         onConfirm={async () => {
-          if (!pendingDeleteMateria) return;
-          await deleteMateria(pendingDeleteMateria.id);
-          setPendingDeleteMateria(null);
+          if (!pendingDeleteDeck || deletingDeck) return;
+          setDeletingDeck(true);
+          try {
+            const ok = await deleteDeckCompletely(
+              pendingDeleteDeck.materia,
+              pendingDeleteDeck.cardIds,
+            );
+            if (ok) setPendingDeleteDeck(null);
+          } finally {
+            setDeletingDeck(false);
+          }
         }}
-        onCancel={() => setPendingDeleteMateria(null)}
+        onCancel={() => {
+          if (!deletingDeck) setPendingDeleteDeck(null);
+        }}
       />
 
       {/* Modal de gerenciamento de flashcards da matéria */}
@@ -708,6 +729,7 @@ export function FlashcardDeckList() {
         <FlashcardManagerModal
           materia={managingMateria}
           onClose={() => setManagingMateria(null)}
+          onRenamed={(nova) => setManagingMateria(nova)}
         />
       )}
     </div>

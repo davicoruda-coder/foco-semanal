@@ -21,6 +21,7 @@ import type {
 import * as revisaoStore from "@/lib/revisao/revisao-store";
 import type { RevisaoStats } from "@/lib/revisao/revisao-store";
 import { calcularProximaRevisao } from "@/lib/revisao/spaced-repetition";
+import { filterDeckCards } from "@/lib/revisao/deck-utils";
 import { useApp } from "@/components/AppProvider";
 import { normalizeRotation } from "@/lib/utils";
 
@@ -107,8 +108,14 @@ type RevisaoContextValue = {
     },
   ) => Promise<boolean>;
   deleteFlashcard: (id: string) => Promise<boolean>;
-  /** Exclui (soft-delete) todos os cards de um deck e limpa as imagens do Storage. */
-  deleteDeckCards: (cardIds: string[]) => Promise<boolean>;
+  /**
+   * Exclui um deck por completo: todos os flashcards (soft-delete + limpeza
+   * das imagens do Storage) e a matéria em si. Não deixa cards órfãos.
+   */
+  deleteDeckCompletely: (
+    materia: MateriaRevisao,
+    cardIds: string[],
+  ) => Promise<boolean>;
   addFlashcardManual: (
     disciplina: string,
     frente: string,
@@ -129,7 +136,17 @@ type RevisaoContextValue = {
   materias: MateriaRevisao[];
   materiasLoading: boolean;
   addMateria: (nome: string) => Promise<MateriaRevisao | null>;
-  deleteMateria: (id: string) => Promise<void>;
+  /**
+   * Renomeia um deck: atualiza a matéria (criando uma manual quando o deck
+   * é sintético), a disciplina dos flashcards vinculados (regra do
+   * filterDeckCards) e as referências de decks pausados e nomes ocultos,
+   * para o deck antigo não ser recriado ao recarregar. Retorna a matéria
+   * renomeada ou null se o novo nome for inválido/já existir.
+   */
+  renameDeck: (
+    materia: MateriaRevisao,
+    novoNome: string,
+  ) => Promise<MateriaRevisao | null>;
   reloadMaterias: () => Promise<void>;
 
   // Stats
@@ -558,34 +575,145 @@ export function RevisaoProvider({ children }: { children: ReactNode }) {
     }
   }, []);
 
-  const handleDeleteMateria = useCallback(
-    async (id: string) => {
-      const target = combinedMaterias.find((m) => m.id === id);
-      if (target) {
-        addHiddenMateriaName(target.nome);
-        setHiddenNames((prev) => {
-          const next = new Set(prev);
-          next.add(target.nome.toLowerCase());
-          return next;
-        });
-        // Remove o deck da lista de pausados (local + nuvem) para não
-        // deixar referência antiga após a exclusão da matéria
+  const handleDeleteMateria = useCallback(async (target: MateriaRevisao) => {
+    // Oculta o nome da matéria: questões do caderno com a mesma disciplina
+    // não devem recriar o deck na listagem combinada após a exclusão
+    addHiddenMateriaName(target.nome);
+    setHiddenNames((prev) => {
+      const next = new Set(prev);
+      next.add(target.nome.toLowerCase());
+      return next;
+    });
+    // Remove o deck da lista de pausados (local + nuvem) para não
+    // deixar referência antiga após a exclusão da matéria
+    try {
+      const updated = await revisaoStore.setDeckPaused(target.nome, false);
+      setPausedDecks(new Set(updated));
+    } catch (err) {
+      console.warn("[revisao] despausar deck ao excluir materia:", err);
+    }
+    try {
+      const store = revisaoStore;
+      await store.deleteMateriaRevisao(target.id);
+      setMaterias((prev) => prev.filter((m) => m.id !== target.id));
+    } catch (err) {
+      console.warn("[revisao] delete materia:", err);
+    }
+  }, []);
+
+  /* ---- Renomear deck: matéria + flashcards + referências ---- */
+  const handleRenameDeck = useCallback(
+    async (
+      materia: MateriaRevisao,
+      novoNome: string,
+    ): Promise<MateriaRevisao | null> => {
+      const oldNome = (materia.nome || "").trim();
+      const trimmed = novoNome.trim();
+      if (!trimmed || trimmed === oldNome) {
+        return null;
+      }
+
+      const oldLower = oldNome.toLowerCase();
+      const newLower = trimmed.toLowerCase();
+
+      // Não permite renomear para um nome que já existe em outro deck
+      const collision = combinedMaterias.some(
+        (m) =>
+          m.id !== materia.id &&
+          (m.nome || "").trim().toLowerCase() === newLower,
+      );
+      if (collision) return null;
+
+      // 1) Renomeia os flashcards vinculados (mesma regra de casamento da
+      //    listagem): questões do caderno e cards de IA/manual
+      const deckCards = filterDeckCards(allFlashcards, oldLower);
+      const questaoIds = Array.from(
+        new Set(
+          deckCards
+            .filter((c) => c.questao_id)
+            .map((c) => c.questao_id as string),
+        ),
+      );
+      const plainCardIds = deckCards
+        .filter((c) => !c.questao_id)
+        .map((c) => c.id);
+      const cardsOk = await revisaoStore.renameDeckCards(
+        questaoIds,
+        plainCardIds,
+        trimmed,
+      );
+      if (!cardsOk) return null;
+
+      // 2) Renomeia a matéria manual — ou cria uma nova para decks sintéticos
+      const nova = await revisaoStore.renameMateriaRevisao(
+        materia.id,
+        trimmed,
+      );
+      if (!nova) return null;
+
+      const isManual = materias.some((m) => m.id === materia.id);
+      if (isManual) {
+        setMaterias((prev) =>
+          prev.map((m) => (m.id === nova.id ? { ...m, nome: trimmed } : m)),
+        );
+      } else {
+        setMaterias((prev) =>
+          prev.some((m) => m.id === nova.id) ? prev : [...prev, nova],
+        );
+      }
+
+      // 3) Estado local: questões e flashcards passam a exibir o novo nome
+      const questaoSet = new Set(questaoIds);
+      const plainSet = new Set(plainCardIds);
+      setQuestoes((prev) =>
+        prev.map((q) =>
+          questaoSet.has(q.id) ? { ...q, disciplina: trimmed } : q,
+        ),
+      );
+      setAllFlashcards((prev) =>
+        prev.map((f) => {
+          if (plainSet.has(f.id)) return { ...f, disciplina: trimmed };
+          if (f.questao && questaoSet.has(f.questao.id)) {
+            return { ...f, questao: { ...f.questao, disciplina: trimmed } };
+          }
+          return f;
+        }),
+      );
+      setAllFlashcardsDoDia((prev) =>
+        prev.map((f) => {
+          if (plainSet.has(f.id)) return { ...f, disciplina: trimmed };
+          if (f.questao && questaoSet.has(f.questao.id)) {
+            return { ...f, questao: { ...f.questao, disciplina: trimmed } };
+          }
+          return f;
+        }),
+      );
+
+      // 4) Referências de ocultação: esconde o nome antigo (o deck antigo
+      //    não é recriado ao recarregar) e desoculta o novo
+      addHiddenMateriaName(oldNome);
+      removeHiddenMateriaName(trimmed);
+      setHiddenNames((prev) => {
+        const next = new Set(prev);
+        next.add(oldLower);
+        next.delete(newLower);
+        return next;
+      });
+
+      // 5) Migra o estado de pausado para o novo nome, se houver
+      if (pausedDecks.has(oldLower)) {
         try {
-          const updated = await revisaoStore.setDeckPaused(target.nome, false);
+          await revisaoStore.setDeckPaused(oldNome, false);
+          const updated = await revisaoStore.setDeckPaused(trimmed, true);
           setPausedDecks(new Set(updated));
         } catch (err) {
-          console.warn("[revisao] despausar deck ao excluir materia:", err);
+          console.warn("[revisao] migrar pausa ao renomear deck:", err);
         }
       }
-      try {
-        const store = revisaoStore;
-        await store.deleteMateriaRevisao(id);
-        setMaterias((prev) => prev.filter((m) => m.id !== id));
-      } catch (err) {
-        console.warn("[revisao] delete materia:", err);
-      }
+
+      return nova;
     },
-    [combinedMaterias],
+    [combinedMaterias, materias, allFlashcards, pausedDecks],
   );
 
   useEffect(() => {
@@ -681,7 +809,7 @@ export function RevisaoProvider({ children }: { children: ReactNode }) {
     }
   }, []);
 
-  /* ---- Exclusão de deck inteiro ---- */
+  /* ---- Exclusão em lote de flashcards ---- */
   const handleDeleteDeckCards = useCallback(
     async (cardIds: string[]): Promise<boolean> => {
       try {
@@ -700,6 +828,21 @@ export function RevisaoProvider({ children }: { children: ReactNode }) {
       }
     },
     [reloadStats],
+  );
+
+  /* ---- Exclusão completa de deck: flashcards + matéria ---- */
+  const handleDeleteDeckCompletely = useCallback(
+    async (materia: MateriaRevisao, cardIds: string[]): Promise<boolean> => {
+      // 1) Exclui os flashcards (soft-delete + limpeza das imagens do
+      //    Storage). Se falhar, aborta sem excluir o deck para não gerar
+      //    flashcards órfãos.
+      const cardsOk = await handleDeleteDeckCards(cardIds);
+      if (!cardsOk) return false;
+      // 2) Exclui a matéria em si (também despausa o deck e oculta o nome)
+      await handleDeleteMateria(materia);
+      return true;
+    },
+    [handleDeleteDeckCards, handleDeleteMateria],
   );
 
   const handleAddFlashcardManual = useCallback(
@@ -846,7 +989,7 @@ export function RevisaoProvider({ children }: { children: ReactNode }) {
     responderFlashcard: handleResponderFlashcard,
     updateFlashcard: handleUpdateFlashcard,
     deleteFlashcard: handleDeleteFlashcard,
-    deleteDeckCards: handleDeleteDeckCards,
+    deleteDeckCompletely: handleDeleteDeckCompletely,
     addFlashcardManual: handleAddFlashcardManual,
     reloadFlashcards,
     pausedDecks,
@@ -856,7 +999,7 @@ export function RevisaoProvider({ children }: { children: ReactNode }) {
     materias: combinedMaterias,
     materiasLoading,
     addMateria: handleAddMateria,
-    deleteMateria: handleDeleteMateria,
+    renameDeck: handleRenameDeck,
     reloadMaterias,
     stats,
     reloadStats,
