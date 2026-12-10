@@ -107,6 +107,8 @@ type RevisaoContextValue = {
     },
   ) => Promise<boolean>;
   deleteFlashcard: (id: string) => Promise<boolean>;
+  /** Exclui (soft-delete) todos os cards de um deck e limpa as imagens do Storage. */
+  deleteDeckCards: (cardIds: string[]) => Promise<boolean>;
   addFlashcardManual: (
     disciplina: string,
     frente: string,
@@ -480,6 +482,9 @@ export function RevisaoProvider({ children }: { children: ReactNode }) {
       const store = revisaoStore;
       await store.deleteQuestao(id);
       setQuestoes((prev) => prev.filter((q) => q.id !== id));
+      // A questão desativa os cards vinculados — limpa as duas listas para
+      // não deixar cards fantasmas na listagem completa (allFlashcards)
+      setAllFlashcards((prev) => prev.filter((f) => f.questao_id !== id));
       setAllFlashcardsDoDia((prev) => prev.filter((f) => f.questao_id !== id));
     } catch (err) {
       console.warn("[revisao] delete questao:", err);
@@ -563,6 +568,14 @@ export function RevisaoProvider({ children }: { children: ReactNode }) {
           next.add(target.nome.toLowerCase());
           return next;
         });
+        // Remove o deck da lista de pausados (local + nuvem) para não
+        // deixar referência antiga após a exclusão da matéria
+        try {
+          const updated = await revisaoStore.setDeckPaused(target.nome, false);
+          setPausedDecks(new Set(updated));
+        } catch (err) {
+          console.warn("[revisao] despausar deck ao excluir materia:", err);
+        }
       }
       try {
         const store = revisaoStore;
@@ -667,6 +680,27 @@ export function RevisaoProvider({ children }: { children: ReactNode }) {
       console.warn("[revisao] load stats:", err);
     }
   }, []);
+
+  /* ---- Exclusão de deck inteiro ---- */
+  const handleDeleteDeckCards = useCallback(
+    async (cardIds: string[]): Promise<boolean> => {
+      try {
+        const store = revisaoStore;
+        const ok = await store.deleteFlashcardsBatch(cardIds);
+        if (ok) {
+          const ids = new Set(cardIds);
+          setAllFlashcards((prev) => prev.filter((f) => !ids.has(f.id)));
+          setAllFlashcardsDoDia((prev) => prev.filter((f) => !ids.has(f.id)));
+          void reloadStats();
+        }
+        return ok;
+      } catch (err) {
+        console.warn("[revisao] delete deck cards:", err);
+        return false;
+      }
+    },
+    [reloadStats],
+  );
 
   const handleAddFlashcardManual = useCallback(
     async (
@@ -812,6 +846,7 @@ export function RevisaoProvider({ children }: { children: ReactNode }) {
     responderFlashcard: handleResponderFlashcard,
     updateFlashcard: handleUpdateFlashcard,
     deleteFlashcard: handleDeleteFlashcard,
+    deleteDeckCards: handleDeleteDeckCards,
     addFlashcardManual: handleAddFlashcardManual,
     reloadFlashcards,
     pausedDecks,

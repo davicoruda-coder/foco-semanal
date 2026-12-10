@@ -155,3 +155,55 @@ export async function uploadFlashcardImage(
     return { url: "", error: message };
   }
 }
+
+const BUCKET_MARKER = "/storage/v1/object/public/flashcard-images/";
+
+/** Extrai o path relativo no bucket 'flashcard-images' a partir de uma URL pública, se válido. */
+function extractFlashcardImagePath(url: string, userId: string): string | null {
+  if (!url || url.startsWith("data:")) return null;
+  const idx = url.indexOf(BUCKET_MARKER);
+  if (idx < 0) return null;
+  const rawPath = url.slice(idx + BUCKET_MARKER.length).split("?")[0];
+  try {
+    const decoded = decodeURIComponent(rawPath);
+    if (!decoded.startsWith(`${userId}/`)) return null;
+    return decoded;
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * Remove arquivos do bucket 'flashcard-images' pertencentes ao usuário autenticado.
+ * Falhas de rede/bucket ausente são apenas logadas para não bloquear a exclusão no banco.
+ */
+export async function deleteFlashcardImagesByUrls(
+  urls: Array<string | null | undefined>,
+): Promise<void> {
+  try {
+    if (!isSupabaseConfigured()) return;
+    const rawUrls = urls.filter((u): u is string => typeof u === "string" && u.length > 0);
+    if (rawUrls.length === 0) return;
+
+    const supabase = createClient();
+    const { data: authData, error: authError } = await supabase.auth.getUser();
+    if (authError || !authData?.user) return;
+
+    const userId = authData.user.id;
+    const paths = Array.from(
+      new Set(
+        rawUrls
+          .map((u) => extractFlashcardImagePath(u, userId))
+          .filter((p): p is string => Boolean(p)),
+      ),
+    );
+    if (paths.length === 0) return;
+
+    const { error } = await supabase.storage.from("flashcard-images").remove(paths);
+    if (error) {
+      console.warn("[Flashcard Image Cleanup] Falha ao remover imagens:", error.message);
+    }
+  } catch (err) {
+    console.warn("[Flashcard Image Cleanup] Erro ao limpar imagens:", err);
+  }
+}

@@ -16,6 +16,7 @@ import type {
   AIGeneratedCard,
 } from "./types";
 import { calcularProximaRevisao, type RespostaRevisao } from "./spaced-repetition";
+import { deleteFlashcardImagesByUrls } from "./image-upload";
 
 /* ------------------------------------------------------------------ */
 /*  Helpers                                                            */
@@ -85,6 +86,114 @@ function sanitizeUrl(url: string | undefined): string {
 function clampText(text: string | undefined, max: number): string {
   if (!text) return "";
   return text.trim().slice(0, max);
+}
+
+/* ------------------------------------------------------------------ */
+/*  Soft-delete helpers                                                */
+/* ------------------------------------------------------------------ */
+
+/** Colunas de imagem de um flashcard (para coletar URLs de cleanup). */
+interface FlashcardImageColumns {
+  frente_imagem_url?: string | null;
+  verso_imagem_url?: string | null;
+}
+
+/** true quando o erro indica que a coluna deleted_at não existe (migração pendente). */
+function isMissingDeletedAtColumn(
+  error: { message?: string | null; code?: string | null } | null,
+): boolean {
+  if (!error) return false;
+  return (
+    error.code === "PGRST204" ||
+    error.code === "42703" ||
+    /deleted_at/i.test(error.message ?? "")
+  );
+}
+
+let softDeleteSupported: boolean | null = null;
+
+/**
+ * Detecta (1× por sessão) se as tabelas de revisão já têm a coluna
+ * deleted_at (ver migrate-revisao-soft-delete.sql). Se a migração ainda
+ * não foi aplicada no Supabase, o app segue funcionando com hard delete —
+ * mesmo padrão de resiliência dos fallbacks de colunas de imagem.
+ */
+async function dbSupportsSoftDelete(
+  supabase: SupabaseClient,
+): Promise<boolean> {
+  if (softDeleteSupported === true) return true;
+  const { error } = await supabase
+    .from("questoes_caderno")
+    .select("id", { count: "exact", head: true })
+    .is("deleted_at", null);
+  if (!error) {
+    softDeleteSupported = true;
+    return true;
+  }
+  if (isMissingDeletedAtColumn(error)) {
+    softDeleteSupported = false;
+    return false;
+  }
+  // Erro transiente (rede/offline): assume suportado e deixa o fluxo
+  // normal reportar — nunca degrada para o caminho antigo por instabilidade.
+  return true;
+}
+
+/** Coleta URLs de imagem válidas de linhas de flashcards. */
+function collectImageUrls(
+  rows: Array<FlashcardImageColumns | null> | null | undefined,
+): string[] {
+  const urls: string[] = [];
+  for (const r of rows ?? []) {
+    if (
+      typeof r?.frente_imagem_url === "string" &&
+      r.frente_imagem_url.length > 0
+    )
+      urls.push(r.frente_imagem_url);
+    if (
+      typeof r?.verso_imagem_url === "string" &&
+      r.verso_imagem_url.length > 0
+    )
+      urls.push(r.verso_imagem_url);
+  }
+  return urls;
+}
+
+/**
+ * Soft-delete por ids (convenção do projeto — ver supabase/migrate-soft-delete.sql).
+ * Fallback para hard delete apenas quando a coluna ainda não existir no banco.
+ */
+async function softDeleteRows(
+  supabase: SupabaseClient,
+  table: "questoes_caderno" | "flashcards",
+  userId: string,
+  ids: string[],
+): Promise<void> {
+  const clean = ids.filter(Boolean);
+  if (clean.length === 0) return;
+  const stamp = new Date().toISOString();
+
+  const { error } = await supabase
+    .from(table)
+    .update({ deleted_at: stamp })
+    .eq("user_id", userId)
+    .in("id", clean)
+    .is("deleted_at", null);
+
+  if (!error) return;
+
+  if (isMissingDeletedAtColumn(error)) {
+    // Migração pendente no Supabase: mantém o comportamento antigo
+    const hard = await supabase
+      .from(table)
+      .delete()
+      .eq("user_id", userId)
+      .in("id", clean);
+    assertOk(`${table} hard-delete fallback`, hard.error);
+    return;
+  }
+
+  assertOk(`${table} soft-delete`, error);
 }
 
 /* ------------------------------------------------------------------ */
@@ -239,11 +348,17 @@ export async function listQuestoes(
   const auth = await getAuthedClient();
   if (!auth) return [];
 
+  const alive = await dbSupportsSoftDelete(auth.supabase);
+
   let query = auth.supabase
     .from("questoes_caderno")
     .select("*")
-    .eq("user_id", auth.userId)
-    .order("created_at", { ascending: false });
+    .eq("user_id", auth.userId);
+
+  // Soft-delete: só linhas vivas
+  if (alive) query = query.is("deleted_at", null);
+
+  query = query.order("created_at", { ascending: false });
 
   if (filters?.banca) query = query.eq("banca", filters.banca);
   if (filters?.disciplina) query = query.eq("disciplina", filters.disciplina);
@@ -261,15 +376,27 @@ export async function listQuestoes(
   return (data ?? []) as QuestaoCaderno[];
 }
 
+/**
+ * Soft-deleta uma questão do Caderno (convenção do projeto — ver
+ * migrate-revisao-soft-delete.sql). O trigger no banco marca os
+ * flashcards filhos; as imagens deles saem do Storage na hora
+ * (best-effort — falhas de rede não bloqueiam a exclusão).
+ */
 export async function deleteQuestao(id: string): Promise<void> {
   const auth = await getAuthedClient();
   if (!auth) return;
-  const { error } = await auth.supabase
-    .from("questoes_caderno")
-    .delete()
-    .eq("id", id)
-    .eq("user_id", auth.userId);
-  assertOk("delete questao", error);
+
+  // Coleta as URLs de imagem dos cards filhos ANTES de marcar a questão
+  // (o soft-delete os desativa em cascata, então depois não daria para achá-las)
+  const { data: childCards } = await auth.supabase
+    .from("flashcards")
+    .select("frente_imagem_url, verso_imagem_url")
+    .eq("user_id", auth.userId)
+    .eq("questao_id", id);
+
+  await softDeleteRows(auth.supabase, "questoes_caderno", auth.userId, [id]);
+
+  await deleteFlashcardImagesByUrls(collectImageUrls(childCards));
 }
 
 export async function updateQuestao(
@@ -321,12 +448,18 @@ export async function getFlashcardsDoDia(): Promise<
   if (!auth) return [];
 
   const hoje = new Date().toISOString().slice(0, 10);
-  const { data, error } = await auth.supabase
+  const alive = await dbSupportsSoftDelete(auth.supabase);
+
+  let query = auth.supabase
     .from("flashcards")
     .select("*, questoes_caderno(*)")
     .eq("user_id", auth.userId)
-    .lte("proxima_revisao", hoje)
-    .order("proxima_revisao", { ascending: true });
+    .lte("proxima_revisao", hoje);
+  if (alive) query = query.is("deleted_at", null);
+
+  const { data, error } = await query.order("proxima_revisao", {
+    ascending: true,
+  });
   assertOk("flashcards do dia", error);
 
   // eslint-disable-next-line @typescript-eslint/no-explicit-any
@@ -347,12 +480,17 @@ export async function getFlashcardsCountDoDia(
   const hoje = new Date().toISOString().slice(0, 10);
   const paused = pausedDeckNames ?? getPausedDeckNames();
 
+  const alive = await dbSupportsSoftDelete(auth.supabase);
+
   if (paused.length === 0) {
-    const { count, error } = await auth.supabase
+    let query = auth.supabase
       .from("flashcards")
       .select("id", { count: "exact", head: true })
       .eq("user_id", auth.userId)
       .lte("proxima_revisao", hoje);
+    if (alive) query = query.is("deleted_at", null);
+
+    const { count, error } = await query;
 
     if (error) {
       console.warn("[revisao] count flashcards do dia:", error);
@@ -363,11 +501,14 @@ export async function getFlashcardsCountDoDia(
   }
 
   // Quando há decks pausados, buscamos apenas as disciplinas dos cards agendados hoje
-  const { data, error } = await auth.supabase
+  let pausedQuery = auth.supabase
     .from("flashcards")
     .select("disciplina, questoes_caderno(disciplina)")
     .eq("user_id", auth.userId)
     .lte("proxima_revisao", hoje);
+  if (alive) pausedQuery = pausedQuery.is("deleted_at", null);
+
+  const { data, error } = await pausedQuery;
 
   if (error || !data) {
     console.warn("[revisao] count flashcards filtrando pausados:", error);
@@ -398,11 +539,16 @@ export async function listFlashcards(filters?: {
   const auth = await getAuthedClient();
   if (!auth) return [];
 
+  const alive = await dbSupportsSoftDelete(auth.supabase);
+
   let query = auth.supabase
     .from("flashcards")
     .select("*, questoes_caderno(*)")
-    .eq("user_id", auth.userId)
-    .order("created_at", { ascending: false });
+    .eq("user_id", auth.userId);
+
+  if (alive) query = query.is("deleted_at", null);
+
+  query = query.order("created_at", { ascending: false });
 
   // Filtros via join
   if (filters?.disciplina)
@@ -435,7 +581,8 @@ export async function responderFlashcard(
     resposta,
   );
 
-  const updatePromise = auth.supabase
+  const alive = await dbSupportsSoftDelete(auth.supabase);
+  let updateQuery = auth.supabase
     .from("flashcards")
     .update({
       nivel_dominio: novoNivel,
@@ -443,6 +590,10 @@ export async function responderFlashcard(
     })
     .eq("id", id)
     .eq("user_id", auth.userId);
+  // Card já excluído (soft-delete) não volta a ser agendado
+  if (alive) updateQuery = updateQuery.is("deleted_at", null);
+
+  const updatePromise = updateQuery;
 
   const timeoutPromise = new Promise<{ error: { message: string } | null }>(
     (_, reject) =>
@@ -484,11 +635,36 @@ export async function updateFlashcard(
   if (updates.verso_imagem_url !== undefined)
     patch.verso_imagem_url = updates.verso_imagem_url;
 
-  let { error } = await auth.supabase
+  // Snapshot das imagens atuais: quando uma imagem for substituída/removida,
+  // o objeto antigo sai do Storage após o update persistir com sucesso.
+  let oldFront: string | null = null;
+  let oldBack: string | null = null;
+  if (
+    updates.frente_imagem_url !== undefined ||
+    updates.verso_imagem_url !== undefined
+  ) {
+    const { data: current } = await auth.supabase
+      .from("flashcards")
+      .select("frente_imagem_url, verso_imagem_url")
+      .eq("id", id)
+      .eq("user_id", auth.userId)
+      .maybeSingle();
+    const cur = current as FlashcardImageColumns | null;
+    oldFront =
+      typeof cur?.frente_imagem_url === "string" ? cur.frente_imagem_url : null;
+    oldBack =
+      typeof cur?.verso_imagem_url === "string" ? cur.verso_imagem_url : null;
+  }
+
+  const alive = await dbSupportsSoftDelete(auth.supabase);
+  let query = auth.supabase
     .from("flashcards")
     .update(patch)
     .eq("id", id)
     .eq("user_id", auth.userId);
+  // Card já excluído (soft-delete) não deve ser editado
+  if (alive) query = query.is("deleted_at", null);
+  let { error } = await query;
 
   // Fallback caso as colunas de imagens ainda não tenham sido migradas no Supabase
   if (
@@ -499,6 +675,9 @@ export async function updateFlashcard(
     console.warn(
       "[revisao] Colunas de imagem não encontradas no banco ao atualizar. Atualizando apenas texto...",
     );
+    // O banco continua apontando para as imagens antigas → não limpa o Storage
+    oldFront = null;
+    oldBack = null;
     const fallbackPatch = { ...patch };
     delete fallbackPatch.frente_imagem_url;
     delete fallbackPatch.verso_imagem_url;
@@ -515,20 +694,98 @@ export async function updateFlashcard(
   }
 
   assertOk("update flashcard", error);
-  return !error;
+  const ok = !error;
+
+  // Limpa do Storage as imagens que saíram do card (best-effort)
+  if (ok) {
+    const removed: string[] = [];
+    if (
+      updates.frente_imagem_url !== undefined &&
+      oldFront &&
+      oldFront !== updates.frente_imagem_url
+    ) {
+      removed.push(oldFront);
+    }
+    if (
+      updates.verso_imagem_url !== undefined &&
+      oldBack &&
+      oldBack !== updates.verso_imagem_url
+    ) {
+      removed.push(oldBack);
+    }
+    if (removed.length > 0) {
+      await deleteFlashcardImagesByUrls(removed);
+    }
+  }
+
+  return ok;
 }
 
-/** Exclui um flashcard específico. */
-export async function deleteFlashcard(id: string): Promise<boolean> {
+/**
+ * Soft-deleta um flashcard e limpa suas imagens do Storage (best-effort).
+ * Autocontido: busca as URLs no banco antes de marcar a linha, então os
+ * chamadores não precisam passar as imagens do card.
+ */
+export async function deleteFlashcard(
+  id: string,
+  imageUrlsToCleanup?: string[],
+): Promise<boolean> {
   const auth = await getAuthedClient();
   if (!auth) return false;
 
-  const { error } = await auth.supabase
+  const { data: card } = await auth.supabase
     .from("flashcards")
-    .delete()
+    .select("frente_imagem_url, verso_imagem_url")
     .eq("id", id)
-    .eq("user_id", auth.userId);
-  assertOk("delete flashcard", error);
+    .eq("user_id", auth.userId)
+    .maybeSingle();
+
+  await softDeleteRows(auth.supabase, "flashcards", auth.userId, [id]);
+
+  const urls = [
+    ...collectImageUrls([card as FlashcardImageColumns | null]),
+    ...(imageUrlsToCleanup ?? []),
+  ];
+  if (urls.length > 0) {
+    await deleteFlashcardImagesByUrls(urls);
+  }
+  return true;
+}
+
+/**
+ * Soft-deleta vários flashcards em lote (ex.: exclusão completa de deck)
+ * e limpa suas imagens do Storage. Processa em chunks de 100.
+ */
+export async function deleteFlashcardsBatch(
+  ids: string[],
+  imageUrlsToCleanup?: string[],
+): Promise<boolean> {
+  const uniqueIds = Array.from(new Set(ids.filter(Boolean)));
+  if (uniqueIds.length === 0) return true;
+
+  const auth = await getAuthedClient();
+  if (!auth) return false;
+
+  const CHUNK_SIZE = 100;
+  const imageUrls: string[] = [];
+  for (let i = 0; i < uniqueIds.length; i += CHUNK_SIZE) {
+    const chunk = uniqueIds.slice(i, i + CHUNK_SIZE);
+
+    // Coleta as imagens do chunk antes de marcar as linhas como excluídas
+    const { data } = await auth.supabase
+      .from("flashcards")
+      .select("frente_imagem_url, verso_imagem_url")
+      .eq("user_id", auth.userId)
+      .in("id", chunk);
+    imageUrls.push(...collectImageUrls(data));
+
+    await softDeleteRows(auth.supabase, "flashcards", auth.userId, chunk);
+  }
+
+  const all = [...imageUrls, ...(imageUrlsToCleanup ?? [])];
+  if (all.length > 0) {
+    await deleteFlashcardImagesByUrls(all);
+  }
   return true;
 }
 
@@ -685,16 +942,24 @@ export async function getRevisaoStats(): Promise<RevisaoStats> {
   };
   if (!auth) return empty;
 
+  const alive = await dbSupportsSoftDelete(auth.supabase);
+
+  let questoesQuery = auth.supabase
+    .from("questoes_caderno")
+    .select("disciplina, banca, causa_erro, status_resultado")
+    .eq("user_id", auth.userId);
+  if (alive) questoesQuery = questoesQuery.is("deleted_at", null);
+
+  let pendentesQuery = auth.supabase
+    .from("flashcards")
+    .select("id", { count: "exact", head: true })
+    .eq("user_id", auth.userId)
+    .lte("proxima_revisao", new Date().toISOString().slice(0, 10));
+  if (alive) pendentesQuery = pendentesQuery.is("deleted_at", null);
+
   const [questoesRes, pendentesRes] = await Promise.all([
-    auth.supabase
-      .from("questoes_caderno")
-      .select("disciplina, banca, causa_erro, status_resultado")
-      .eq("user_id", auth.userId),
-    auth.supabase
-      .from("flashcards")
-      .select("id", { count: "exact", head: true })
-      .eq("user_id", auth.userId)
-      .lte("proxima_revisao", new Date().toISOString().slice(0, 10)),
+    questoesQuery,
+    pendentesQuery,
   ]);
 
   const stats = { ...empty };

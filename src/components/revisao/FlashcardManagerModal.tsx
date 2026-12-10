@@ -39,6 +39,7 @@ export function FlashcardManagerModal({
     allFlashcards,
     updateFlashcard,
     deleteFlashcard,
+    deleteDeckCards,
     addFlashcardManual,
   } = useRevisao();
 
@@ -68,6 +69,10 @@ export function FlashcardManagerModal({
   const [pendingDeleteCard, setPendingDeleteCard] = useState<Flashcard | null>(
     null,
   );
+
+  // Confirmação de exclusão de TODOS os cards do deck
+  const [pendingWipeAll, setPendingWipeAll] = useState(false);
+  const [wipingAll, setWipingAll] = useState(false);
 
   const materiaNomeLower = materia.nome.toLowerCase();
 
@@ -183,6 +188,28 @@ export function FlashcardManagerModal({
     }
   }
 
+  // Confirmar exclusão de TODOS os cards do deck (inclui imagens do Storage)
+  async function handleConfirmWipeAll() {
+    if (wipingAll) return;
+    setWipingAll(true);
+    try {
+      const ids = materiaCards.map((c) => c.id);
+      const ok = await deleteDeckCards(ids);
+      if (ok) {
+        setPendingWipeAll(false);
+        setEditingCardId(null);
+        setSuccessNotice(
+          ids.length === 1
+            ? "Flashcard excluído do deck."
+            : `${ids.length} flashcards excluídos do deck.`,
+        );
+        setTimeout(() => setSuccessNotice(null), 3000);
+      }
+    } finally {
+      setWipingAll(false);
+    }
+  }
+
   const isNewCardValid =
     (Boolean(newFrente.trim()) || Boolean(newFrenteImg)) &&
     (Boolean(newVerso.trim()) || Boolean(newVersoImg));
@@ -228,6 +255,18 @@ export function FlashcardManagerModal({
                   <Plus size={14} strokeWidth={2.5} />
                   <span className="hidden sm:inline">Novo Card</span>
                   <span className="sm:hidden">Novo</span>
+                </button>
+              )}
+              {materiaCards.length > 0 && (
+                <button
+                  type="button"
+                  onClick={() => setPendingWipeAll(true)}
+                  title="Apagar todos os flashcards deste deck (inclui imagens)"
+                  className="inline-flex items-center gap-1.5 rounded-[var(--radius-btn)] border border-red-500/40 px-2.5 sm:px-3 py-1.5 text-xs font-semibold text-red-500 transition hover:bg-red-500/10 active:scale-95 whitespace-nowrap shrink-0"
+                >
+                  <Trash2 size={14} strokeWidth={2.5} />
+                  <span className="hidden sm:inline">Apagar deck e cards</span>
+                  <span className="sm:hidden">Apagar tudo</span>
                 </button>
               )}
               <button
@@ -664,6 +703,20 @@ export function FlashcardManagerModal({
         confirmVariant="danger"
         onConfirm={handleConfirmDelete}
         onCancel={() => setPendingDeleteCard(null)}
+      />
+
+      {/* Confirmação de exclusão de TODOS os cards do deck */}
+      <ConfirmDialog
+        open={pendingWipeAll}
+        title="Apagar deck e todos os cards"
+        message={`Isso exclui permanentemente os ${materiaCards.length} ${
+          materiaCards.length === 1 ? "flashcard" : "flashcards"
+        } deste deck, incluindo o histórico de revisão e as imagens anexadas. Esta ação não pode ser desfeita.`}
+        confirmLabel={wipingAll ? "Excluindo..." : "Excluir tudo"}
+        cancelLabel="Cancelar"
+        confirmVariant="danger"
+        onConfirm={handleConfirmWipeAll}
+        onCancel={() => setPendingWipeAll(false)}
       />
 
       {/* Modal Lightbox para visualização em alta resolução */}

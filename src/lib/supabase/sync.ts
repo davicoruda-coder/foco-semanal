@@ -31,7 +31,9 @@ export type SoftDeleteTable =
   | "reminders"
   | "note_columns"
   | "sticky_notes"
-  | "focus_timers";
+  | "focus_timers"
+  | "questoes_caderno"
+  | "flashcards";
 
 function normalizeFontSize(value: unknown): 0 | 1 | 2 {
   const n = typeof value === "number" ? value : Number(value);
@@ -350,6 +352,36 @@ async function softWipeUserTable(
   assertOk(`${table} soft-wipe`, error);
 }
 
+/**
+ * Wipe do módulo Revisão (Caderno de Erros + Flashcards).
+ * Soft-delete quando a migração de soft-delete já foi aplicada;
+ * senão hard delete — mesma resiliência do revisao-store.
+ */
+async function wipeRevisaoTables(
+  supabase: Client,
+  userId: string,
+): Promise<void> {
+  const stamp = new Date().toISOString();
+  for (const table of ["questoes_caderno", "flashcards"] as const) {
+    const { error } = await supabase
+      .from(table)
+      .update({ deleted_at: stamp })
+      .eq("user_id", userId)
+      .is("deleted_at", null);
+    if (!error) continue;
+    if (
+      error.code === "PGRST204" ||
+      error.code === "42703" ||
+      /deleted_at/i.test(error.message ?? "")
+    ) {
+      const hard = await supabase.from(table).delete().eq("user_id", userId);
+      assertOk(`${table} hard-wipe fallback`, hard.error);
+      continue;
+    }
+    assertOk(`${table} soft-wipe`, error);
+  }
+}
+
 function extractMissingColumn(message?: string | null): string | null {
   if (!message) return null;
   const m1 = message.match(/Could not find the '([^']+)' column/i);
@@ -487,6 +519,8 @@ export async function saveCloudData(
     await softWipeUserTable(supabase, "week_blocks", userId);
     await softWipeUserTable(supabase, "reminders", userId);
     await softWipeUserTable(supabase, "focus_timers", userId);
+    // Módulo Revisão: questões do Caderno + flashcards
+    await wipeRevisaoTables(supabase, userId);
   }
 
   await upsertCollection(

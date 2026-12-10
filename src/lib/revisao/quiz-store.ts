@@ -55,3 +55,13 @@ export function deleteQuizSession(id: string): void {
   safeSet(JSON.stringify(filtered));
 }
 
+/** Apaga todas as sessões salvas (logout: evita vazar conteúdo entre contas). */
+export function clearQuizSessions(): void {
+  if (typeof window === "undefined") return;
+  try {
+    window.localStorage.removeItem(QUIZ_STORAGE_KEY);
+  } catch {
+    // no-op
+  }
+}
+

@@ -290,7 +290,7 @@ export default function AjustesPage() {
       <ConfirmDialog
         open={confirmCloudWipe}
         title="Apagar dados na nuvem?"
-        message="Isso apaga matérias, semana, lembretes, notas e sessões na nuvem. A conta permanece conectada. Será pedida a senha de autorização. Esta ação não pode ser desfeita."
+        message="Isso apaga matérias, blocos da semana, lembretes, notas, questões do Caderno de Erros, flashcards e as imagens anexadas na nuvem. A conta permanece conectada. Será pedida a senha de autorização. Esta ação não pode ser desfeita."
         confirmLabel="Sim, apagar"
         cancelLabel="Cancelar"
         onCancel={() => setConfirmCloudWipe(false)}

@@ -691,7 +691,7 @@ export function FlashcardDeckList() {
       <ConfirmDialog
         open={pendingDeleteMateria !== null}
         title="Remover deck"
-        message={`Deseja remover o deck "${pendingDeleteMateria?.nome}"? Seus flashcards serão preservados.`}
+        message={`Deseja remover o deck "${pendingDeleteMateria?.nome}"? Seus flashcards serão preservados. Para excluí-los de vez, abra o botão "Gerenciar" do deck e use "Apagar deck e cards".`}
         confirmLabel="Remover"
         cancelLabel="Cancelar"
         confirmVariant="danger"

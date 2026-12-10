@@ -29,6 +29,7 @@ import {
   type SoftDeleteTable,
 } from "@/lib/supabase/sync";
 import { rememberLastKnownGood, loadLastKnownGood } from "@/lib/local-recovery";
+import { clearQuizSessions } from "@/lib/revisao/quiz-store";
 import { checkCurrentUserAccess } from "@/lib/supabase/access";
 import {
   cycleSubjectsOnDay,
@@ -259,8 +260,10 @@ export function AppProvider({ children }: { children: ReactNode }) {
       if (cancelled) return;
 
       const cloudEmpty = isCloudDataEmpty(loaded.data);
-      // Seed / migrate local → nuvem somente quando a conta ainda não tem dados.
-      if (cloudEmpty && (migrateFlag || localSnapshot.subjects.length > 0)) {
+      // Seed / migrate local → nuvem SOMENTE com a flag explícita de migração.
+      // O auto-seed por snapshot local vazava dados de um usuário para a conta
+      // seguinte que entrasse neste mesmo aparelho com a nuvem vazia.
+      if (cloudEmpty && migrateFlag) {
         try {
           await saveCloudData(supabase, uid, localSnapshot, localPref);
           loaded = {
@@ -651,6 +654,11 @@ export function AppProvider({ children }: { children: ReactNode }) {
       userIdRef.current = null;
       loadOkRef.current = false;
       pendingSaveRef.current = null;
+      // Zera o espelho local e as sessões de quiz para que a próxima conta
+      // neste aparelho não herde dados do usuário que acabou de sair.
+      saveDemoData(createDefaultData());
+      rememberLastKnownGood(createDefaultData());
+      clearQuizSessions();
       setCloud(false);
       setUser(null);
       setDataState(createDefaultData());
@@ -717,6 +725,30 @@ export function AppProvider({ children }: { children: ReactNode }) {
     try {
       const { createClient } = await import("@/lib/supabase/client");
       const supabase = createClient();
+
+      // Coleta as imagens de flashcards ANTES do wipe para limpar o Storage depois
+      const imageUrls: string[] = [];
+      try {
+        const { data } = await supabase
+          .from("flashcards")
+          .select("frente_imagem_url, verso_imagem_url")
+          .eq("user_id", userIdRef.current)
+          .limit(1000);
+        for (const row of (data ?? []) as Array<{
+          frente_imagem_url?: string | null;
+          verso_imagem_url?: string | null;
+        }>) {
+          const frente = row?.frente_imagem_url;
+          const verso = row?.verso_imagem_url;
+          if (typeof frente === "string" && frente.length > 0)
+            imageUrls.push(frente);
+          if (typeof verso === "string" && verso.length > 0)
+            imageUrls.push(verso);
+        }
+      } catch (err) {
+        console.warn("[foco] coleta de imagens para o wipe falhou:", err);
+      }
+
       await saveCloudData(
         supabase,
         userIdRef.current,
@@ -724,6 +756,19 @@ export function AppProvider({ children }: { children: ReactNode }) {
         themeRef.current,
         { allowEmptyWipe: true },
       );
+
+      // Storage: remove as imagens dos flashcards apagados (best-effort)
+      if (imageUrls.length > 0) {
+        try {
+          const { deleteFlashcardImagesByUrls } = await import(
+            "@/lib/revisao/image-upload"
+          );
+          await deleteFlashcardImagesByUrls(imageUrls);
+        } catch (err) {
+          console.warn("[foco] limpeza de imagens no wipe falhou:", err);
+        }
+      }
+
       setDataState(fresh);
       saveDemoData(fresh);
       rememberLastKnownGood(fresh);
