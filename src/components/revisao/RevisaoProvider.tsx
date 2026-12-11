@@ -192,9 +192,6 @@ export function RevisaoProvider({ children }: { children: ReactNode }) {
   const [perfil, setPerfil] = useState<PerfilUsuario | null>(null);
   const [questoes, setQuestoes] = useState<QuestaoCaderno[]>([]);
   const [questoesLoading, setQuestoesLoading] = useState(false);
-  const [allFlashcardsDoDia, setAllFlashcardsDoDia] = useState<
-    (Flashcard & { questao?: QuestaoCaderno })[]
-  >([]);
   const [allFlashcards, setAllFlashcards] = useState<
     (Flashcard & { questao?: QuestaoCaderno })[]
   >([]);
@@ -204,12 +201,22 @@ export function RevisaoProvider({ children }: { children: ReactNode }) {
     return new Set(revisaoStore.getPausedDeckNames());
   });
 
+  // Deck do dia derivado de allFlashcards (elimina a 2ª consulta ao banco).
+  // Mesmas regras da query anterior: proxima_revisao <= hoje (card sem data
+  // conta como "hoje", como nos updates otimistas), decks pausados fora e
+  // ordenação por proxima_revisao crescente (card sem data primeiro).
   const flashcardsDoDia = useMemo(() => {
-    return allFlashcardsDoDia.filter((c) => {
-      const disc = (c.questao?.disciplina || c.disciplina || "").trim().toLowerCase();
-      return !disc || !pausedDecks.has(disc);
-    });
-  }, [allFlashcardsDoDia, pausedDecks]);
+    const hoje = new Date().toISOString().slice(0, 10);
+    return allFlashcards
+      .filter((c) => !c.proxima_revisao || c.proxima_revisao <= hoje)
+      .filter((c) => {
+        const disc = (c.questao?.disciplina || c.disciplina || "").trim().toLowerCase();
+        return !disc || !pausedDecks.has(disc);
+      })
+      .sort(
+        (a, b) => (a.proxima_revisao || "").localeCompare(b.proxima_revisao || ""),
+      );
+  }, [allFlashcards, pausedDecks]);
   const [materias, setMaterias] = useState<MateriaRevisao[]>([]);
   const [materiasLoading, setMateriasLoading] = useState(false);
   const [stats, setStats] = useState<RevisaoStats | null>(null);
@@ -449,15 +456,9 @@ export function RevisaoProvider({ children }: { children: ReactNode }) {
               : result.flashcard
                 ? [result.flashcard]
                 : [];
+          // O deck do dia deriva de allFlashcards — basta o prepend aqui
           if (newCards.length > 0) {
             setAllFlashcards((prev) => [...newCards, ...prev]);
-            const hoje = new Date().toISOString().slice(0, 10);
-            const novosHoje = newCards.filter(
-              (c: Flashcard) => !c.proxima_revisao || c.proxima_revisao <= hoje,
-            );
-            if (novosHoje.length > 0) {
-              setAllFlashcardsDoDia((prev) => [...novosHoje, ...prev]);
-            }
           }
           return {
             ok: true,
@@ -499,10 +500,9 @@ export function RevisaoProvider({ children }: { children: ReactNode }) {
       const store = revisaoStore;
       await store.deleteQuestao(id);
       setQuestoes((prev) => prev.filter((q) => q.id !== id));
-      // A questão desativa os cards vinculados — limpa as duas listas para
-      // não deixar cards fantasmas na listagem completa (allFlashcards)
+      // A questão desativa os cards vinculados — limpa a listagem completa
+      // (o deck do dia deriva dela e acompanha automaticamente)
       setAllFlashcards((prev) => prev.filter((f) => f.questao_id !== id));
-      setAllFlashcardsDoDia((prev) => prev.filter((f) => f.questao_id !== id));
     } catch (err) {
       console.warn("[revisao] delete questao:", err);
     }
@@ -513,11 +513,8 @@ export function RevisaoProvider({ children }: { children: ReactNode }) {
     setFlashcardsLoading(true);
     try {
       const store = revisaoStore;
-      const [dia, todos] = await Promise.all([
-        store.getFlashcardsDoDia(),
-        store.listFlashcards(),
-      ]);
-      setAllFlashcardsDoDia(dia);
+      // Uma única consulta: o deck do dia é derivado no cliente (memo)
+      const todos = await store.listFlashcards();
       setAllFlashcards(todos);
       setFlashcardsLoaded(true);
     } catch (err) {
@@ -679,15 +676,6 @@ export function RevisaoProvider({ children }: { children: ReactNode }) {
           return f;
         }),
       );
-      setAllFlashcardsDoDia((prev) =>
-        prev.map((f) => {
-          if (plainSet.has(f.id)) return { ...f, disciplina: trimmed };
-          if (f.questao && questaoSet.has(f.questao.id)) {
-            return { ...f, questao: { ...f.questao, disciplina: trimmed } };
-          }
-          return f;
-        }),
-      );
 
       // 4) Referências de ocultação: esconde o nome antigo (o deck antigo
       //    não é recriado ao recarregar) e desoculta o novo
@@ -731,6 +719,8 @@ export function RevisaoProvider({ children }: { children: ReactNode }) {
         nivelAtual,
         resposta,
       );
+      // Atualização otimista: a nova proxima_revisao é sempre > hoje, então
+      // o card sai do deck do dia derivado sem um write adicional de estado
       setAllFlashcards((prev) =>
         prev.map((f) =>
           f.id === id
@@ -738,7 +728,6 @@ export function RevisaoProvider({ children }: { children: ReactNode }) {
             : f,
         ),
       );
-      setAllFlashcardsDoDia((prev) => prev.filter((f) => f.id !== id));
 
       try {
         const store = revisaoStore;
@@ -767,9 +756,6 @@ export function RevisaoProvider({ children }: { children: ReactNode }) {
           setAllFlashcards((prev) =>
             prev.map((f) => (f.id === id ? { ...f, ...updates } : f)),
           );
-          setAllFlashcardsDoDia((prev) =>
-            prev.map((f) => (f.id === id ? { ...f, ...updates } : f)),
-          );
         }
         return ok;
       } catch (err) {
@@ -787,7 +773,6 @@ export function RevisaoProvider({ children }: { children: ReactNode }) {
         const ok = await store.deleteFlashcard(id);
         if (ok) {
           setAllFlashcards((prev) => prev.filter((f) => f.id !== id));
-          setAllFlashcardsDoDia((prev) => prev.filter((f) => f.id !== id));
         }
         return ok;
       } catch (err) {
@@ -818,7 +803,6 @@ export function RevisaoProvider({ children }: { children: ReactNode }) {
         if (ok) {
           const ids = new Set(cardIds);
           setAllFlashcards((prev) => prev.filter((f) => !ids.has(f.id)));
-          setAllFlashcardsDoDia((prev) => prev.filter((f) => !ids.has(f.id)));
           void reloadStats();
         }
         return ok;
@@ -866,7 +850,6 @@ export function RevisaoProvider({ children }: { children: ReactNode }) {
         );
         if (card) {
           setAllFlashcards((prev) => [card, ...prev]);
-          setAllFlashcardsDoDia((prev) => [card, ...prev]);
           void reloadStats();
         }
         return card;
@@ -919,17 +902,9 @@ export function RevisaoProvider({ children }: { children: ReactNode }) {
           return { ok: false, error: data.error || "Erro desconhecido." };
         }
 
-        // Atualizar lista de flashcards localmente
+        // Atualizar lista de flashcards localmente (o deck do dia deriva dela)
         if (data.cards && Array.isArray(data.cards)) {
           setAllFlashcards((prev) => [...data.cards, ...prev]);
-          // Verificar se algum card é para hoje (proxima_revisao <= hoje)
-          const hoje = new Date().toISOString().slice(0, 10);
-          const novosHoje = data.cards.filter(
-            (c: Flashcard) => !c.proxima_revisao || c.proxima_revisao <= hoje,
-          );
-          if (novosHoje.length > 0) {
-            setAllFlashcardsDoDia((prev) => [...novosHoje, ...prev]);
-          }
         }
 
         // Atualizar contagem de gerações
@@ -973,43 +948,84 @@ export function RevisaoProvider({ children }: { children: ReactNode }) {
     void reloadAIConfig();
   }, [reloadAIConfig]);
 
-  const value: RevisaoContextValue = {
-    ready,
-    perfil,
-    moduloAtivo,
-    questoes,
-    questoesLoading,
-    addQuestao: handleAddQuestao,
-    updateQuestao: handleUpdateQuestao,
-    deleteQuestao: handleDeleteQuestao,
-    reloadQuestoes,
-    flashcardsDoDia,
-    flashcardsLoading,
-    allFlashcards,
-    responderFlashcard: handleResponderFlashcard,
-    updateFlashcard: handleUpdateFlashcard,
-    deleteFlashcard: handleDeleteFlashcard,
-    deleteDeckCompletely: handleDeleteDeckCompletely,
-    addFlashcardManual: handleAddFlashcardManual,
-    reloadFlashcards,
-    pausedDecks,
-    isDeckPaused,
-    togglePauseDeck,
-    setDeckPaused: handleSetDeckPaused,
-    materias: combinedMaterias,
-    materiasLoading,
-    addMateria: handleAddMateria,
-    renameDeck: handleRenameDeck,
-    reloadMaterias,
-    stats,
-    reloadStats,
-    setModuloAtivo: handleSetModuloAtivo,
-    generateFlashcardsIA: handleGenerateFlashcardsIA,
-    aiGenerationsToday,
-    aiGenerating,
-    aiConfig,
-    reloadAIConfig,
-  };
+  // Objeto de contexto memoizado: sem isto, cada render do provider (cada
+  // flag de loading, cada lista chegando) re-renderiza TODOS os consumers.
+  const value = useMemo<RevisaoContextValue>(
+    () => ({
+      ready,
+      perfil,
+      moduloAtivo,
+      questoes,
+      questoesLoading,
+      addQuestao: handleAddQuestao,
+      updateQuestao: handleUpdateQuestao,
+      deleteQuestao: handleDeleteQuestao,
+      reloadQuestoes,
+      flashcardsDoDia,
+      flashcardsLoading,
+      allFlashcards,
+      responderFlashcard: handleResponderFlashcard,
+      updateFlashcard: handleUpdateFlashcard,
+      deleteFlashcard: handleDeleteFlashcard,
+      deleteDeckCompletely: handleDeleteDeckCompletely,
+      addFlashcardManual: handleAddFlashcardManual,
+      reloadFlashcards,
+      pausedDecks,
+      isDeckPaused,
+      togglePauseDeck,
+      setDeckPaused: handleSetDeckPaused,
+      materias: combinedMaterias,
+      materiasLoading,
+      addMateria: handleAddMateria,
+      renameDeck: handleRenameDeck,
+      reloadMaterias,
+      stats,
+      reloadStats,
+      setModuloAtivo: handleSetModuloAtivo,
+      generateFlashcardsIA: handleGenerateFlashcardsIA,
+      aiGenerationsToday,
+      aiGenerating,
+      aiConfig,
+      reloadAIConfig,
+    }),
+    [
+      ready,
+      perfil,
+      moduloAtivo,
+      questoes,
+      questoesLoading,
+      handleAddQuestao,
+      handleUpdateQuestao,
+      handleDeleteQuestao,
+      reloadQuestoes,
+      flashcardsDoDia,
+      flashcardsLoading,
+      allFlashcards,
+      handleResponderFlashcard,
+      handleUpdateFlashcard,
+      handleDeleteFlashcard,
+      handleDeleteDeckCompletely,
+      handleAddFlashcardManual,
+      reloadFlashcards,
+      pausedDecks,
+      isDeckPaused,
+      togglePauseDeck,
+      handleSetDeckPaused,
+      combinedMaterias,
+      materiasLoading,
+      handleAddMateria,
+      handleRenameDeck,
+      reloadMaterias,
+      stats,
+      reloadStats,
+      handleSetModuloAtivo,
+      handleGenerateFlashcardsIA,
+      aiGenerationsToday,
+      aiGenerating,
+      aiConfig,
+      reloadAIConfig,
+    ],
+  );
 
   return (
     <RevisaoContext.Provider value={value}>{children}</RevisaoContext.Provider>

@@ -350,9 +350,12 @@ export async function listQuestoes(
 
   const alive = await dbSupportsSoftDelete(auth.supabase);
 
+  // Colunas explícitas (todo o QuestaoCaderno; exclui deleted_at da resposta)
   let query = auth.supabase
     .from("questoes_caderno")
-    .select("*")
+    .select(
+      "id, user_id, codigo_questao, link_questao, link_video, enunciado_texto, banca, disciplina, assunto, status_resultado, causa_erro, aprendizado_chave, created_at",
+    )
     .eq("user_id", auth.userId);
 
   // Soft-delete: só linhas vivas
@@ -450,9 +453,13 @@ export async function getFlashcardsDoDia(): Promise<
   const hoje = new Date().toISOString().slice(0, 10);
   const alive = await dbSupportsSoftDelete(auth.supabase);
 
+  // Join enxuto: da questão vinculada, só id/disciplina são consumidos —
+  // evita trasportar enunciado (5k) e aprendizado (8k) por card
   let query = auth.supabase
     .from("flashcards")
-    .select("*, questoes_caderno(*)")
+    .select(
+      "id, questao_id, user_id, frente, verso, origem, disciplina, nivel_dominio, proxima_revisao, frente_imagem_url, verso_imagem_url, created_at, questoes_caderno(id, disciplina)",
+    )
     .eq("user_id", auth.userId)
     .lte("proxima_revisao", hoje);
   if (alive) query = query.is("deleted_at", null);
@@ -541,9 +548,13 @@ export async function listFlashcards(filters?: {
 
   const alive = await dbSupportsSoftDelete(auth.supabase);
 
+  // Join enxuto: da questão vinculada, só id/disciplina são consumidos —
+  // evita trasportar enunciado (5k) e aprendizado (8k) por card
   let query = auth.supabase
     .from("flashcards")
-    .select("*, questoes_caderno(*)")
+    .select(
+      "id, questao_id, user_id, frente, verso, origem, disciplina, nivel_dominio, proxima_revisao, frente_imagem_url, verso_imagem_url, created_at, questoes_caderno(id, disciplina)",
+    )
     .eq("user_id", auth.userId);
 
   if (alive) query = query.is("deleted_at", null);

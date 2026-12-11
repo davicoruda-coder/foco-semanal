@@ -38,8 +38,9 @@ function RevisaoContent() {
   const [activeQuizSession, setActiveQuizSession] = useState<QuizSession | null>(null);
 
   useEffect(() => {
-    reloadQuestoes();
-    reloadFlashcards();
+    // Boot coordenado: as duas cargas terminam juntas, sem cascatas
+    // intermediárias de render intercaladas
+    void Promise.all([reloadQuestoes(), reloadFlashcards()]);
   }, [reloadQuestoes, reloadFlashcards]);
 
   if (activeQuizSession) {
@@ -284,9 +285,9 @@ function RevisaoContent() {
           <div className="flex-1 overflow-y-auto p-4 sm:p-5 min-h-0">
             <QuickCaptureForm
               onSuccess={() => {
+                // Sem refetch: addQuestao/updateQuestao já atualizam o
+                // estado (e o deck do dia derivado) de forma otimista
                 setShowCaptureModal(false);
-                reloadQuestoes();
-                reloadFlashcards();
               }}
               onSwitchToAI={() => {
                 setShowCaptureModal(false);
