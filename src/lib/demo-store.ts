@@ -191,9 +191,14 @@ export function loadDemoData(): AppData {
   }
 }
 
-export function saveDemoData(data: AppData) {
+/**
+ * Grava o espelho local do dataset. `serialized` aceita a string já pronta de
+ * JSON.stringify(data) para quem grava os dois destinos de uma vez — ver
+ * persistLocalSnapshot em local-recovery.
+ */
+export function saveDemoData(data: AppData, serialized?: string) {
   if (typeof window === "undefined") return;
-  localStorage.setItem(STORAGE_KEY, JSON.stringify(data));
+  localStorage.setItem(STORAGE_KEY, serialized ?? JSON.stringify(data));
 }
 
 export function getDemoUser(): { id: string; email: string; name: string } | null {

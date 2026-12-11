@@ -5,6 +5,8 @@ import { useLayoutEffect, useRef } from "react";
 type Props = {
   value: string;
   onChange: (value: string) => void;
+  /** Commit ao sair do campo (usado pelo wrapper com commit adiado). */
+  onBlur?: () => void;
   placeholder?: string;
   className?: string;
   /** Altura mínima em px */
@@ -18,6 +20,7 @@ type Props = {
 export function AutoGrowTextarea({
   value,
   onChange,
+  onBlur,
   placeholder,
   className = "",
   minPx,
@@ -56,6 +59,7 @@ export function AutoGrowTextarea({
       placeholder={placeholder}
       value={value}
       onChange={(e) => onChange(e.target.value)}
+      onBlur={onBlur}
     />
   );
 }

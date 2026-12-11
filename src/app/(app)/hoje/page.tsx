@@ -37,12 +37,11 @@ import {
 } from "@/lib/utils";
 import { SubjectResources } from "@/components/SubjectResources";
 import { SubjectProgressBar } from "@/components/SubjectProgressBar";
-import { ReminderWatcher } from "@/components/ReminderWatcher";
 import { ReminderBoard } from "@/components/ReminderBoard";
 import { IntensiveSessionModal } from "@/components/IntensiveSessionModal";
 import { FocusTodayCard } from "@/components/FocusTodayCard";
 import { MonthCalendarDialog } from "@/components/MonthCalendar";
-import { AutoGrowTextarea } from "@/components/AutoGrowTextarea";
+import { DeferredTextarea } from "@/components/DeferredTextarea";
 import { StudySessionBar } from "@/components/StudySessionChrome";
 import { SessionSubjectClock } from "@/components/SessionSubjectClock";
 import { SubjectIcon } from "@/components/SubjectIcon";
@@ -327,7 +326,6 @@ export default function HojePage() {
 
   return (
     <div>
-      <ReminderWatcher />
       <MonthCalendarDialog
         open={calendarOpen}
         onClose={() => setCalendarOpen(false)}
@@ -549,14 +547,14 @@ export default function HojePage() {
                         </span>
                       )}
                     </div>
-                    <AutoGrowTextarea
+                    <DeferredTextarea
                       className="mt-2.5 w-full rounded-[10px] border border-[color-mix(in_srgb,var(--ink)_8%,transparent)] bg-[color-mix(in_srgb,var(--surface)_55%,transparent)] px-3 py-2.5 text-base leading-snug text-[color-mix(in_srgb,var(--ink)_84%,transparent)] placeholder:text-[color-mix(in_srgb,var(--ink)_38%,transparent)] focus:border-[var(--signal)] focus:bg-[var(--surface)] focus:text-[var(--ink)] focus:shadow-[0_0_0_3px_color-mix(in_srgb,var(--signal)_16%,transparent)]"
                       value={rotItem ? rotItem.notes : s.notes}
                       placeholder="Anotações…"
                       minPx={22}
                       maxPx={120}
                       rows={1}
-                      onChange={(notes) =>
+                      onCommit={(notes) =>
                         upsertSubject(
                           applyNotesAndAutoProgress(s, rot, rotItem, notes),
                         )
@@ -723,14 +721,14 @@ export default function HojePage() {
                         </td>
                         <td className={`px-4 py-3.5 align-middle ${rowBorder}`}>
                           <div className="flex items-start">
-                            <AutoGrowTextarea
+                            <DeferredTextarea
                               className="w-full break-words rounded-[var(--radius-tag)] border border-transparent bg-transparent px-0 py-0 text-[15px] font-normal leading-snug text-[color-mix(in_srgb,var(--ink)_84%,transparent)] placeholder:text-[color-mix(in_srgb,var(--ink)_38%,transparent)] focus:border-[var(--line)] focus:bg-[var(--surface)] focus:px-2 focus:py-1 focus:text-[var(--ink)] focus:shadow-[0_0_0_3px_color-mix(in_srgb,var(--signal)_14%,transparent)]"
                               value={rotItem ? rotItem.notes : s.notes}
                               placeholder="Anotações…"
                               minPx={22}
                               maxPx={44}
                               rows={1}
-                              onChange={(notes) =>
+                              onCommit={(notes) =>
                                 upsertSubject(
                                   applyNotesAndAutoProgress(
                                     s,

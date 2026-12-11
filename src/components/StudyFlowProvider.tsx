@@ -1068,6 +1068,11 @@ export function StudyFlowProvider({ children }: { children: ReactNode }) {
       ? Math.max(0, Math.ceil((restEndsAt - Date.now()) / 1000))
       : 0;
 
+  // Expõe só minutos no value: sem isso, o contador por segundo troca a
+  // identidade do contexto e re-renderiza todos os consumers (/hoje,
+  // /estatisticas…) a cada 1s de sessão, sem nada visível mudar.
+  const continuousFocusMinutes = Math.floor(continuousFocusSeconds / 60);
+
   const value = useMemo(
     () => ({
       phase,
@@ -1097,7 +1102,7 @@ export function StudyFlowProvider({ children }: { children: ReactNode }) {
       closeIntensiveModal,
       startIntensiveSession,
       finishIntensiveMode,
-      continuousFocusMinutes: Math.floor(continuousFocusSeconds / 60),
+      continuousFocusMinutes,
       showContinuousFocusAlert,
       dismissContinuousFocusAlert,
       cycleCompleted,
@@ -1146,7 +1151,7 @@ export function StudyFlowProvider({ children }: { children: ReactNode }) {
       closeIntensiveModal,
       startIntensiveSession,
       finishIntensiveMode,
-      continuousFocusSeconds,
+      continuousFocusMinutes,
       showContinuousFocusAlert,
       dismissContinuousFocusAlert,
       cycleCompleted,

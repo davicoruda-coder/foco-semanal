@@ -49,6 +49,7 @@ import {
   type FocusReportFlashcardSummary,
 } from "@/lib/focus-report";
 import {
+  addDays,
   addFocusSeconds,
   aggregatePeriodSubjects,
   commitFocusDisplaySnapshot,
@@ -613,11 +614,41 @@ export default function EstatisticasPage() {
   );
 }
 
+/**
+ * Indicador de gravação isolado: consome o contexto de timers apenas aqui,
+ * para o tick de 1s dos relógios não re-renderizar a página inteira.
+ */
+function TrackingStatus({ syncing }: { syncing: boolean }) {
+  const { runtime, stopwatch, subjectStopwatches } = useTimerRuntime();
+  const tracking =
+    Object.entries(runtime).some(
+      ([id, r]) =>
+        r.running && (id === SIDEBAR_TIMER_ID || id.startsWith("sub:")),
+    ) ||
+    stopwatch.running ||
+    Object.values(subjectStopwatches).some((s) => s.running);
+
+  return (
+    <div className="flex items-center gap-2 text-xs pb-2.5 sm:pb-0">
+      <span
+        className={`inline-flex h-2 w-2 rounded-full ${
+          tracking
+            ? "bg-[var(--ok)]"
+            : "bg-[color-mix(in_srgb,var(--ink)_25%,transparent)]"
+        }`}
+      />
+      <span className="opacity-60">
+        {tracking ? "Registrando agora…" : "Pausado — não está contando"}
+      </span>
+      {syncing ? <span className="opacity-50">Sincronizando…</span> : null}
+    </div>
+  );
+}
+
 function EstatisticasContent() {
   const { user, data } = useApp();
   const { settings: flowSettings } = useStudyFlow();
   const { allFlashcards, flashcardsDoDia, stats: revisaoStats } = useRevisao();
-  const { runtime, stopwatch, subjectStopwatches } = useTimerRuntime();
   const [range, setRange] = useState<Range>("semana");
   const [referenceDate, setReferenceDate] = useState(() => new Date());
   const [log, setLog] = useState<FocusLog>({ version: 1, days: {} });
@@ -749,14 +780,6 @@ function EstatisticasContent() {
       document.removeEventListener("visibilitychange", onVis);
     };
   }, [user]);
-
-  const tracking =
-    Object.entries(runtime).some(
-      ([id, r]) =>
-        r.running && (id === SIDEBAR_TIMER_ID || id.startsWith("sub:")),
-    ) ||
-    stopwatch.running ||
-    Object.values(subjectStopwatches).some((s) => s.running);
 
   const currentDay = getDay(log, dateKey());
   const currentWeek = useMemo(() => weekSeries(log), [log]);
@@ -912,13 +935,36 @@ function EstatisticasContent() {
     };
   }, [range, referenceDate, selectedDay, week, month, year]);
 
+  // Chaves de dias do período por matemática de data LOCAL (dateKey/startOfWeek/
+  // addDays usam partes do calendário no fuso do navegador — sessões perto da
+  // meia-noite não deslocam). Antes vinham do log (identidade trocava a cada
+  // tick de 5s do foco), re-rodando periodSessions/subjectsMap/clusterSessions
+  // à toa. Bônus: no "ano", dias com sessões mas sem log de foco agora contam.
   const periodDayKeys = useMemo(() => {
     if (range === "dia") return [dateKey(referenceDate)];
-    if (range === "semana") return week.map((d) => d.key);
-    if (range === "mes") return month.map((d) => d.key);
+    if (range === "semana") {
+      const start = startOfWeek(referenceDate);
+      return Array.from({ length: 7 }, (_, i) => dateKey(addDays(start, i)));
+    }
+    if (range === "mes") {
+      const year = referenceDate.getFullYear();
+      const month = referenceDate.getMonth();
+      const daysInMonth = new Date(year, month + 1, 0).getDate();
+      return Array.from({ length: daysInMonth }, (_, i) =>
+        dateKey(new Date(year, month, i + 1)),
+      );
+    }
+    // Ano: todos os dias calendário (mesma matemática do relatório customizado).
     const yearNum = referenceDate.getFullYear();
-    return Object.keys(log.days).filter((k) => k.startsWith(`${yearNum}-`));
-  }, [range, referenceDate, week, month, log.days]);
+    const keys: string[] = [];
+    for (let m = 0; m < 12; m++) {
+      const dim = new Date(yearNum, m + 1, 0).getDate();
+      for (let day = 1; day <= dim; day++) {
+        keys.push(dateKey(new Date(yearNum, m, day)));
+      }
+    }
+    return keys;
+  }, [range, referenceDate]);
 
   const subjectBreakdown = useMemo(() => {
     return aggregatePeriodSubjects(log, periodDayKeys);
@@ -974,16 +1020,13 @@ function EstatisticasContent() {
 
   const selectedDateKey = dateKey(referenceDate);
 
-  // Rodadas completas do ciclo no período atual
+  // Rodadas completas do ciclo no período atual (chaves estáveis — ver periodDayKeys)
   const cycleRoundsPeriod = useMemo(() => {
     if (range === "dia") {
       return readCycleRoundsForDate(selectedDateKey);
     }
-    if (range === "semana") {
-      return week.reduce((acc, d) => acc + readCycleRoundsForDate(d.key), 0);
-    }
     return periodDayKeys.reduce((acc, k) => acc + readCycleRoundsForDate(k), 0);
-  }, [range, selectedDateKey, week, periodDayKeys]);
+  }, [range, selectedDateKey, periodDayKeys]);
 
   // Todas as sessões de estudo que caem nos dias do período selecionado
   const periodSessions = useMemo(() => {
@@ -1042,16 +1085,21 @@ function EstatisticasContent() {
     return map;
   }, [data.subjects]);
 
-  // Agrupamento para a visão Semanal (Segunda a Domingo com subtotais, sessões e clusters)
+  // Agrupamento para a visão Semanal (Segunda a Domingo com subtotais, sessões
+  // e clusters). Datas por matemática local — NÃO depende do log de foco, para
+  // o tick de 5s dos relógios não re-rodar os clusterSessions de todos os dias.
+  // Os segundos de foco por dia são lidos direto do log no JSX (barato).
   const weekGroupedSessions = useMemo(() => {
     if (range !== "semana") return [];
-    return week.map((dayItem, index) => {
-      const dayKey = dayItem.key;
+    const start = startOfWeek(referenceDate);
+    return Array.from({ length: 7 }, (_, index) => {
+      const dayDate = addDays(start, index);
+      const dayKey = dateKey(dayDate);
       const dayName = DAYS[index];
       const shortFormattedDate = new Intl.DateTimeFormat("pt-BR", {
         day: "2-digit",
         month: "2-digit",
-      }).format(dayItem.date);
+      }).format(dayDate);
       const daySessionsList = filteredSessions.filter(
         (s) => getSessionDateKey(s.started_at) === dayKey,
       );
@@ -1064,23 +1112,19 @@ function EstatisticasContent() {
         key: dayKey,
         dayName,
         dateStr: shortFormattedDate,
-        date: dayItem.date,
+        date: dayDate,
         sessions: daySessionsList,
         clusters: dayClusters,
         rounds: dayRounds,
         totalMinutes: totalDayMinutes,
-        focusSeconds: dayItem.seconds,
         isToday,
       };
     });
-  }, [range, week, filteredSessions, subjectsMap]);
+  }, [range, referenceDate, filteredSessions, subjectsMap]);
 
-  // Clusters para visão de Dia único e períodos longos (Mês/Ano)
-  const dayClusters = useMemo(
-    () => clusterSessions(filteredSessions, subjectsMap),
-    [filteredSessions, subjectsMap],
-  );
-
+  // Clusters do período selecionado — atende a visão de Dia único e os
+  // períodos longos (Mês/Ano). Antes eram duas memos idênticas, cada uma
+  // rodando clusterSessions sobre as mesmas sessões (custo em dobro).
   const periodClusters = useMemo(
     () => clusterSessions(filteredSessions, subjectsMap),
     [filteredSessions, subjectsMap],
@@ -1629,23 +1673,7 @@ function EstatisticasContent() {
         </nav>
 
         {/* Quando no modo Foco: Status do cronômetro (à direita) */}
-        {metricaView === "foco" && (
-          <div className="flex items-center gap-2 text-xs pb-2.5 sm:pb-0">
-            <span
-              className={`inline-flex h-2 w-2 rounded-full ${
-                tracking
-                  ? "bg-[var(--ok)]"
-                  : "bg-[color-mix(in_srgb,var(--ink)_25%,transparent)]"
-              }`}
-            />
-            <span className="opacity-60">
-              {tracking ? "Registrando agora…" : "Pausado — não está contando"}
-            </span>
-            {syncing ? (
-              <span className="opacity-50">Sincronizando…</span>
-            ) : null}
-          </div>
-        )}
+        {metricaView === "foco" && <TrackingStatus syncing={syncing} />}
       </div>
 
       {metricaView === "foco" ? (
@@ -2314,7 +2342,7 @@ function EstatisticasContent() {
             {/* Conteúdo: Visão DIA */}
             {range === "dia" && (
               <div className="space-y-2.5">
-                {dayClusters.length === 0 ? (
+                {periodClusters.length === 0 ? (
                   <div className="rounded-xl border border-dashed border-[var(--line)] p-6 text-center text-xs text-[color-mix(in_srgb,var(--ink)_50%,transparent)] space-y-1.5">
                     <History size={24} className="mx-auto opacity-40 mb-2" />
                     <p className="font-semibold text-[var(--ink)]">Nenhuma sessão registrada nesta data</p>
@@ -2324,7 +2352,7 @@ function EstatisticasContent() {
                   </div>
                 ) : (
                   <div className="space-y-2">
-                    {dayClusters.map((cluster) => (
+                    {periodClusters.map((cluster) => (
                       <SessionClusterCard key={cluster.id} cluster={cluster} />
                     ))}
                   </div>
@@ -2350,7 +2378,7 @@ function EstatisticasContent() {
                     <div className="grid grid-cols-7 gap-1 sm:gap-2 p-1.5 rounded-2xl bg-[var(--mist)]/75 border border-[var(--line)]/60 select-none">
                       {weekGroupedSessions.map((dayGroup, idx) => {
                         const isSelected = dayGroup.key === activeDayKey;
-                        const hasFocus = (dayGroup.focusSeconds || dayGroup.totalMinutes * 60) > 0;
+                        const hasFocus = (getDay(log, dayGroup.key).seconds || dayGroup.totalMinutes * 60) > 0;
                         const shortDay = ["SEG", "TER", "QUA", "QUI", "SEX", "SÁB", "DOM"][idx];
 
                         return (
@@ -2400,7 +2428,7 @@ function EstatisticasContent() {
                                       : "text-[color-mix(in_srgb,var(--ink)_80%,transparent)]"
                                   }`}
                                 >
-                                  {formatFocusDuration(dayGroup.focusSeconds || dayGroup.totalMinutes * 60)}
+                                  {formatFocusDuration(getDay(log, dayGroup.key).seconds || dayGroup.totalMinutes * 60)}
                                 </span>
                               ) : (
                                 <span className="text-[10px] sm:text-[11px] font-mono-num text-[color-mix(in_srgb,var(--ink)_30%,transparent)]">
@@ -2463,7 +2491,7 @@ function EstatisticasContent() {
                               )}
                             </span>
                             <span className="text-xs sm:text-sm font-mono-num font-bold text-[var(--signal)]">
-                              {formatFocusDuration(activeDayGroup.focusSeconds || activeDayGroup.totalMinutes * 60)}
+                              {formatFocusDuration(getDay(log, activeDayGroup.key).seconds || activeDayGroup.totalMinutes * 60)}
                             </span>
                           </div>
                         </div>
@@ -2540,7 +2568,7 @@ function EstatisticasContent() {
                                 )}
                               </span>
                               <span className="text-xs font-mono-num font-semibold text-[var(--signal)]">
-                                {formatFocusDuration(dayGroup.focusSeconds || dayGroup.totalMinutes * 60)}
+                                {formatFocusDuration(getDay(log, dayGroup.key).seconds || dayGroup.totalMinutes * 60)}
                               </span>
                             </div>
                           </button>

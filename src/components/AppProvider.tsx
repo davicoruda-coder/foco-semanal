@@ -28,7 +28,11 @@ import {
   softDeleteCloudRows,
   type SoftDeleteTable,
 } from "@/lib/supabase/sync";
-import { rememberLastKnownGood, loadLastKnownGood } from "@/lib/local-recovery";
+import {
+  loadLastKnownGood,
+  persistLocalSnapshot,
+  rememberLastKnownGood,
+} from "@/lib/local-recovery";
 import { clearQuizSessions } from "@/lib/revisao/quiz-store";
 import { checkCurrentUserAccess } from "@/lib/supabase/access";
 import {
@@ -70,6 +74,18 @@ import type {
 type User = { id: string; email: string; name: string; avatarUrl?: string };
 
 const THEME_KEY = "foco_semanal_theme";
+/** Debounce do espelho local do dataset (o saveDemoData por tecla era síncrono). */
+const MIRROR_DEBOUNCE_MS = 1000;
+
+/**
+ * Flush síncrono de tudo que está pendente (espelho local + nuvem). Atribuído
+ * pelo AppProvider; usado pelos campos de edição com commit adiado no unload —
+ * o render/effect normal do React não roda a tempo antes da aba morrer.
+ */
+let flushPendingWritesNow: (() => void) | null = null;
+export function flushPendingLocalWrites() {
+  flushPendingWritesNow?.();
+}
 
 /** No modo auto: claro das 6h às 17h59, escuro à noite. */
 function resolveTheme(pref: ThemePref): Theme {
@@ -168,6 +184,12 @@ export function AppProvider({ children }: { children: ReactNode }) {
   const hiddenAtRef = useRef<number | null>(null);
   /** Sobe a cada alteração local — re-sync assíncrono descarta se mudou no meio. */
   const dataRevRef = useRef(0);
+  /** Espelho local pendente de gravação (debounce) — ver flushDemoMirror. */
+  const pendingMirrorRef = useRef<AppData | null>(null);
+  const mirrorTimerRef = useRef<number | null>(null);
+  /** Dados que chegaram prontos de fora (boot / outra aba / re-sync da nuvem):
+   *  o efeito de agendamento não regrava o que a origem já persistiu. */
+  const externalDataRef = useRef<AppData | null>(null);
 
   useEffect(() => {
     themeRef.current = themePref;
@@ -242,6 +264,9 @@ export function AppProvider({ children }: { children: ReactNode }) {
             sessionUser.user_metadata?.custom_avatar ||
             undefined,
         });
+        // Fallback veio do próprio aparelho (last-known-good/local): não
+        // regrava nem agenda save da nuvem — mesma semântica do boot normal.
+        externalDataRef.current = fallback;
         setDataState(fallback);
         setCloudSync({
           status: "error",
@@ -316,10 +341,13 @@ export function AppProvider({ children }: { children: ReactNode }) {
         });
       }
 
+      // Dados vieram prontos da nuvem: o efeito de agendamento não precisa
+      // regravar — a origem já persistiu (e o espelho local é gravado abaixo).
+      externalDataRef.current = loaded.data;
       setDataState(loaded.data);
-      // Espelha a nuvem no aparelho para o próximo boot não gravar vazio.
-      saveDemoData(loaded.data);
-      rememberLastKnownGood(loaded.data);
+      // Espelha a nuvem no aparelho para o próximo boot não gravar vazio
+      // (uma única serialização para espelho + backup).
+      persistLocalSnapshot(loaded.data);
       setCloudSync({ status: "idle", message: null });
       const theme =
         localPref === "auto" && loaded.theme !== "auto"
@@ -347,9 +375,18 @@ export function AppProvider({ children }: { children: ReactNode }) {
       userIdRef.current = null;
       loadOkRef.current = false;
       pendingSaveRef.current = null;
+      // Sem conta: descarta espelho local pendente — nada do usuário
+      // anterior vaza para a próxima sessão neste aparelho.
+      pendingMirrorRef.current = null;
+      if (mirrorTimerRef.current !== null) {
+        window.clearTimeout(mirrorTimerRef.current);
+        mirrorTimerRef.current = null;
+      }
+      const freshDefault = createDefaultData();
+      externalDataRef.current = freshDefault;
       setCloud(false);
       setUser(null);
-      setDataState(createDefaultData());
+      setDataState(freshDefault);
       setGuestMode(false);
       setReady(true);
     }
@@ -475,6 +512,59 @@ export function AppProvider({ children }: { children: ReactNode }) {
     }, 600);
   }, []);
 
+  /** Grava já o espelho local pendente (unload, aba oculta, unmount). */
+  const flushDemoMirror = useCallback(() => {
+    if (mirrorTimerRef.current !== null) {
+      window.clearTimeout(mirrorTimerRef.current);
+      mirrorTimerRef.current = null;
+    }
+    const pending = pendingMirrorRef.current;
+    if (!pending) return;
+    pendingMirrorRef.current = null;
+    saveDemoData(pending);
+  }, []);
+
+  // Agenda as gravações após o commit: nuvem (600ms, como antes) e espelho
+  // local (1s — o saveDemoData por tecla era stringify síncrono do dataset
+  // inteiro + chuva de eventos de storage nas outras abas). Os refs de
+  // pendentes são preenchidos no próprio setData (síncrono), para o flush de
+  // unload não depender deste efeito rodar a tempo.
+  useEffect(() => {
+    if (data === externalDataRef.current) {
+      // Chegou pronto de fora (boot, outra aba, re-sync): origem já gravou.
+      externalDataRef.current = null;
+      return;
+    }
+    if (!cloudRef.current) return;
+    if (saveTimer.current !== null) window.clearTimeout(saveTimer.current);
+    saveTimer.current = window.setTimeout(() => {
+      saveTimer.current = null;
+      void flushCloudSaveRef.current();
+    }, 600);
+    if (mirrorTimerRef.current !== null) {
+      window.clearTimeout(mirrorTimerRef.current);
+    }
+    mirrorTimerRef.current = window.setTimeout(() => {
+      mirrorTimerRef.current = null;
+      flushDemoMirror();
+    }, MIRROR_DEBOUNCE_MS);
+  }, [data, flushDemoMirror]);
+
+  // Espelho pendente não se perde se o provider desmontar (descarregamento).
+  useEffect(() => () => flushDemoMirror(), [flushDemoMirror]);
+
+  // Registra o flush síncrono para os campos com commit adiado (unload).
+  useEffect(() => {
+    flushPendingWritesNow = () => {
+      if (saveTimer.current !== null) {
+        window.clearTimeout(saveTimer.current);
+        saveTimer.current = null;
+      }
+      flushDemoMirror();
+      void flushCloudSaveRef.current();
+    };
+  }, [flushDemoMirror]);
+
   const flushCloudSave = useCallback(async () => {
     if (!cloudRef.current || !userIdRef.current) return true;
     // Aguarda micro-frame para garantir que atualizações de setDataState já preencheram pendingSaveRef
@@ -555,9 +645,10 @@ export function AppProvider({ children }: { children: ReactNode }) {
               });
             }
           }
+          // Veio pronto da nuvem: origem já gravou — não reagenda gravação.
+          externalDataRef.current = loaded.data;
           setDataState(loaded.data);
-          saveDemoData(loaded.data);
-          rememberLastKnownGood(loaded.data);
+          persistLocalSnapshot(loaded.data);
           setCloudSync({ status: "idle", message: null });
         } catch (err) {
           console.warn("[foco] re-sync ao focar falhou:", err);
@@ -575,6 +666,7 @@ export function AppProvider({ children }: { children: ReactNode }) {
         window.clearTimeout(saveTimer.current);
         saveTimer.current = null;
       }
+      flushDemoMirror();
       void flushCloudSaveRef.current();
     }
     function onHide() {
@@ -588,7 +680,7 @@ export function AppProvider({ children }: { children: ReactNode }) {
       window.removeEventListener("pagehide", flushNow);
       document.removeEventListener("visibilitychange", onHide);
     };
-  }, []);
+  }, [flushDemoMirror]);
 
   // Sincroniza dados com outras abas abertas quando uma altera matérias/sessões/ciclo
   useEffect(() => {
@@ -597,6 +689,9 @@ export function AppProvider({ children }: { children: ReactNode }) {
         if (!pendingSaveRef.current && !saveInFlightRef.current) {
           try {
             const fresh = loadDemoData();
+            // Veio de outra aba: marca como externo para não regravar aqui
+            // (evita ping-pong de eventos de storage entre abas).
+            externalDataRef.current = fresh;
             setDataState(fresh);
           } catch {}
         }
@@ -629,14 +724,18 @@ export function AppProvider({ children }: { children: ReactNode }) {
       setDataState((prev) => {
         const next = updater(prev);
         if (next !== prev) dataRevRef.current += 1;
+        // Apenas marca os pendentes (escritas baratas em refs): o trabalho
+        // caro (rede/stringify do espelho) é agendado no efeito pós-commit.
+        // Síncrono de propósito — o flush de unload precisa ler os refs já
+        // preenchidos, mesmo que o efeito não rode a tempo.
         if (cloudRef.current) {
-          persistCloud(next, themeRef.current);
-          saveDemoData(next);
+          pendingSaveRef.current = { data: next, theme: themeRef.current };
+          pendingMirrorRef.current = next;
         }
         return next;
       });
     },
-    [persistCloud],
+    [],
   );
 
   /** Sai da nuvem e volta à tela de login. */
@@ -656,12 +755,19 @@ export function AppProvider({ children }: { children: ReactNode }) {
       pendingSaveRef.current = null;
       // Zera o espelho local e as sessões de quiz para que a próxima conta
       // neste aparelho não herde dados do usuário que acabou de sair.
-      saveDemoData(createDefaultData());
-      rememberLastKnownGood(createDefaultData());
+      const wiped = createDefaultData();
+      persistLocalSnapshot(wiped);
       clearQuizSessions();
+      // Descarta gravação local pendente do usuário que saiu.
+      pendingMirrorRef.current = null;
+      if (mirrorTimerRef.current !== null) {
+        window.clearTimeout(mirrorTimerRef.current);
+        mirrorTimerRef.current = null;
+      }
+      externalDataRef.current = wiped;
       setCloud(false);
       setUser(null);
-      setDataState(createDefaultData());
+      setDataState(wiped);
       setGuestMode(false);
     })();
   }, []);
@@ -703,9 +809,9 @@ export function AppProvider({ children }: { children: ReactNode }) {
     const imported = parsed.data;
     // Com sync upsert-only, import NÃO apaga o que já está na nuvem —
     // só sobe/atualiza o que veio no arquivo. Itens extras na nuvem permanecem.
-    saveDemoData(imported);
+    persistLocalSnapshot(imported);
+    externalDataRef.current = imported;
     setDataState(imported);
-    rememberLastKnownGood(imported);
     if (cloudRef.current) {
       persistCloud(imported, parsed.theme ?? themeRef.current);
     }
@@ -769,9 +875,12 @@ export function AppProvider({ children }: { children: ReactNode }) {
         }
       }
 
+      // Zera um save de nuvem que ainda estava pendente: sem isso, o flush
+      // de unload poderia ressuscitar os dados antigos por cima do wipe.
+      pendingSaveRef.current = null;
+      externalDataRef.current = fresh;
       setDataState(fresh);
-      saveDemoData(fresh);
-      rememberLastKnownGood(fresh);
+      persistLocalSnapshot(fresh);
       return { ok: true as const };
     } catch {
       return { ok: false as const, error: "Não foi possível apagar na nuvem." };

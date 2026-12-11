@@ -30,6 +30,9 @@ const MOBILE_PRIMARY = [
   { href: "/revisao", label: "Fixar", icon: Sparkles },
 ];
 
+/** Cooldown do re-fetch de flashcards no focus da janela (alt-tab). */
+const FOCUS_FETCH_COOLDOWN_MS = 30_000;
+
 function isRouteActive(pathname: string, href: string, isDesktop = false) {
   if (href === "/agenda") {
     return (
@@ -85,9 +88,20 @@ export function AppShell({ children }: { children: React.ReactNode }) {
       }
     };
 
+    // Alt-tab redispara focus a cada volta à janela: o re-fetch do Supabase
+    // fica em cooldown (o count não muda em spams de segundos). O fetch
+    // inicial acima já cobre a janela atual — ele semeia o cooldown.
+    let lastFocusFetchAt = Date.now();
+    const fetchCountOnFocus = () => {
+      const now = Date.now();
+      if (now - lastFocusFetchAt < FOCUS_FETCH_COOLDOWN_MS) return;
+      lastFocusFetchAt = now;
+      void fetchCount();
+    };
+
     window.addEventListener("foco-flashcards-count-changed", handleCountEvent);
     window.addEventListener("foco-paused-decks-changed", fetchCount);
-    window.addEventListener("focus", fetchCount);
+    window.addEventListener("focus", fetchCountOnFocus);
 
     return () => {
       isMounted = false;
@@ -96,45 +110,66 @@ export function AppShell({ children }: { children: React.ReactNode }) {
         handleCountEvent,
       );
       window.removeEventListener("foco-paused-decks-changed", fetchCount);
-      window.removeEventListener("focus", fetchCount);
+      window.removeEventListener("focus", fetchCountOnFocus);
     };
   }, [ready, user, revisaoActive]);
 
+  // Módulos admin via RPC só com sessão pronta — antes a chamada rodava até
+  // na tela de login. Key por user id: carrega logo no login e revalida ao
+  // trocar de conta (update de avatar não dispara de novo).
+  const sessionUserId = user?.id ?? null;
+
   useEffect(() => {
-    const fetchAdminModules = async () => {
+    // Sem sessão não há RPC: os filtros de módulo só afetam a navegação da
+    // área autenticada, e a tela de login não os usa.
+    if (!ready || !sessionUserId) return;
+
+    let isMounted = true;
+    let cleanup: (() => void) | undefined;
+
+    void (async () => {
       const { createClient } = await import("@/lib/supabase/client");
       const supabase = createClient();
       const { data, error } = await supabase.rpc("get_my_modules");
-      let adminAllowed = { revisao: true, semana: true };
-      if (!error && data) {
-        adminAllowed = typeof data === "string" ? JSON.parse(data) : data;
-      }
-      
-      const checkLocal = () => {
-        if (typeof window !== "undefined") {
-          const valRev = localStorage.getItem("foco_modulo_revisao");
-          const localRev = valRev !== "false";
-          setRevisaoActive(adminAllowed.revisao !== false && localRev);
-          
-          const valSem = localStorage.getItem("foco_modulo_semana");
-          const localSem = valSem !== "false";
-          setSemanaActive(adminAllowed.semana !== false && localSem);
-        }
+      if (!isMounted) return;
+      let adminAllowed: { revisao?: boolean; semana?: boolean } = {
+        revisao: true,
+        semana: true,
       };
-      
+      if (!error && data) {
+        try {
+          adminAllowed = (typeof data === "string"
+            ? JSON.parse(data)
+            : data) as { revisao?: boolean; semana?: boolean };
+        } catch {
+          /* payload inesperado: mantém o default liberado */
+        }
+      }
+
+      const checkLocal = () => {
+        const valRev = localStorage.getItem("foco_modulo_revisao");
+        const localRev = valRev !== "false";
+        setRevisaoActive(adminAllowed.revisao !== false && localRev);
+
+        const valSem = localStorage.getItem("foco_modulo_semana");
+        const localSem = valSem !== "false";
+        setSemanaActive(adminAllowed.semana !== false && localSem);
+      };
+
       checkLocal();
       window.addEventListener("foco-modulo-changed", checkLocal);
       window.addEventListener("storage", checkLocal);
-      return () => {
+      cleanup = () => {
         window.removeEventListener("foco-modulo-changed", checkLocal);
         window.removeEventListener("storage", checkLocal);
       };
+    })();
+
+    return () => {
+      isMounted = false;
+      cleanup?.();
     };
-    
-    let cleanup: (() => void) | undefined;
-    fetchAdminModules().then((fn) => { cleanup = fn; });
-    return () => { if (cleanup) cleanup(); };
-  }, []);
+  }, [ready, sessionUserId]);
 
   if (!ready) {
     return (
