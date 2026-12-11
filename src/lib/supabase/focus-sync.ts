@@ -81,17 +81,47 @@ async function upsertLog(
 }
 
 /**
+ * Cooldown compartilhado do sync de nuvem do focus log: alt-tab em rajada
+ * dispara visibilitychange a cada volta à aba e cada consumidor
+ * (FocusTodayCard, TimerRuntimeProvider, Estatísticas) re-bateria em
+ * focus_days com fetch + upsert. Saves/sessões que acabaram de encerrar
+ * localmente passam `immediate: true` para subir na hora.
+ */
+const CLOUD_SYNC_COOLDOWN_MS = 30_000;
+let lastCloudSyncAt = 0;
+let cloudSyncInFlight = false;
+
+/** Opções do sync do focus log com a nuvem. */
+export type SyncFocusOptions = {
+  /** Bypass do cooldown: um save/sessão acabou de encerrar localmente. */
+  immediate?: boolean;
+};
+
+/**
  * Mescla local + nuvem, grava no aparelho (log + snapshot Foco hoje) e envia de volta.
  * Usar ao abrir Estatísticas ou ao pausar/finalizar Sessão/Cronômetro.
+ * Fora da janela de 30 s (ou com um sync em andamento) devolve o log local
+ * consolidado sem tocar na rede.
  */
-export async function syncFocusLogWithCloud(): Promise<FocusLog> {
-  const auth = await getAuthedClient();
-  if (!auth) {
-    const local = loadFocusLog();
-    return commitFocusDisplaySnapshot(local);
+export async function syncFocusLogWithCloud(
+  options: SyncFocusOptions = {},
+): Promise<FocusLog> {
+  if (
+    !options.immediate &&
+    (cloudSyncInFlight || Date.now() - lastCloudSyncAt < CLOUD_SYNC_COOLDOWN_MS)
+  ) {
+    // Rajada de visibilitychange / consumidor duplicado: fica no local.
+    return commitFocusDisplaySnapshot(loadFocusLog());
   }
 
+  cloudSyncInFlight = true;
   try {
+    const auth = await getAuthedClient();
+    if (!auth) {
+      const local = loadFocusLog();
+      return commitFocusDisplaySnapshot(local);
+    }
+
     const remote = await fetchRemoteLog(auth.supabase, auth.userId);
     // Sempre relê o log local após o await da rede para não sobrescrever segundos flushados enquanto a rede respondia
     const freshLocal = loadFocusLog();
@@ -99,6 +129,8 @@ export async function syncFocusLogWithCloud(): Promise<FocusLog> {
     saveFocusLog(merged);
     commitFocusDisplaySnapshot(merged);
     await upsertLog(auth.supabase, auth.userId, merged);
+    // Renova a janela só no sucesso: falha de rede não bloqueia a próxima tentativa.
+    lastCloudSyncAt = Date.now();
     if (typeof window !== "undefined") {
       window.dispatchEvent(new Event("foco-focus-log"));
     }
@@ -106,6 +138,8 @@ export async function syncFocusLogWithCloud(): Promise<FocusLog> {
   } catch (err) {
     console.warn("[foco] sync focus_days falhou", err);
     return commitFocusDisplaySnapshot(loadFocusLog());
+  } finally {
+    cloudSyncInFlight = false;
   }
 }
 

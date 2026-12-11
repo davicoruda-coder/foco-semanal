@@ -1503,7 +1503,7 @@ function EstatisticasContent() {
     setAddTimeOpen(false);
     if (user) {
       try {
-        const merged = await syncFocusLogWithCloud();
+        const merged = await syncFocusLogWithCloud({ immediate: true });
         setLog(merged);
       } catch {
         /* local already saved */
@@ -2652,7 +2652,7 @@ function EstatisticasContent() {
                 onClick={() => {
                   setSyncing(true);
                   setSyncHint("Sincronizando com a nuvem…");
-                  void syncFocusLogWithCloud()
+                  void syncFocusLogWithCloud({ immediate: true })
                     .then((merged) => {
                       setLog(merged);
                       setSyncHint("Atualizado da nuvem");

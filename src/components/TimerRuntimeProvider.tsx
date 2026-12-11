@@ -1051,7 +1051,7 @@ export function TimerRuntimeProvider({ children }: { children: ReactNode }) {
       // Pause / fim / reset: libera o total consolidado e espelha na nuvem.
       commitFocusDisplaySnapshot();
       window.dispatchEvent(new Event("foco-focus-log"));
-      void syncFocusLogWithCloud();
+      void syncFocusLogWithCloud({ immediate: true });
       window.clearInterval(id);
     };
   }, [ready, trackingFocus, flushFocusSeconds]);
@@ -1104,7 +1104,7 @@ export function TimerRuntimeProvider({ children }: { children: ReactNode }) {
         flushFocusSeconds();
         commitFocusDisplaySnapshot();
         window.dispatchEvent(new Event("foco-focus-log"));
-        void syncFocusLogWithCloud();
+        void syncFocusLogWithCloud({ immediate: true });
       }
 
       for (const item of completedSubjects) {
@@ -1206,7 +1206,7 @@ export function TimerRuntimeProvider({ children }: { children: ReactNode }) {
         flushFocusSeconds();
         commitFocusDisplaySnapshot();
         window.dispatchEvent(new Event("foco-focus-log"));
-        void syncFocusLogWithCloud();
+        void syncFocusLogWithCloud({ immediate: true });
       }
 
       for (const item of completed) {
@@ -1393,7 +1393,7 @@ export function TimerRuntimeProvider({ children }: { children: ReactNode }) {
           flushFocusSeconds();
           commitFocusDisplaySnapshot();
           window.dispatchEvent(new Event("foco-focus-log"));
-          void syncFocusLogWithCloud();
+          void syncFocusLogWithCloud({ immediate: true });
         }
       }
     }
@@ -1463,7 +1463,7 @@ export function TimerRuntimeProvider({ children }: { children: ReactNode }) {
         flushFocusSeconds();
         commitFocusDisplaySnapshot();
         window.dispatchEvent(new Event("foco-focus-log"));
-        void syncFocusLogWithCloud();
+        void syncFocusLogWithCloud({ immediate: true });
         emitSubjectComplete(s.id);
         broadcastTabMessage({
           type: "TIMER_COMPLETED",
@@ -1921,7 +1921,7 @@ export function TimerRuntimeProvider({ children }: { children: ReactNode }) {
           flushFocusSeconds();
           commitFocusDisplaySnapshot();
           window.dispatchEvent(new Event("foco-focus-log"));
-          void syncFocusLogWithCloud();
+          void syncFocusLogWithCloud({ immediate: true });
         }
         broadcastTimerState(stored, undefined, subjectStopwatchesRef.current);
         return stored;

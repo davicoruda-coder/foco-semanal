@@ -240,7 +240,7 @@ export function FlashcardPlayer({
       commitFocusDisplaySnapshot(nextLog);
       window.dispatchEvent(new Event("foco-focus-log"));
       if (user) {
-        void syncFocusLogWithCloud();
+        void syncFocusLogWithCloud({ immediate: true });
       }
     } catch (err) {
       console.warn("[FlashcardPlayer] Falha ao registrar FocusLog:", err);
