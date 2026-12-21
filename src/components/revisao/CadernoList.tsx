@@ -25,6 +25,7 @@ import {
   LayoutGrid,
   Sparkles,
   List,
+  Target,
   RotateCcw,
   Folder,
   FolderOpen,
@@ -37,6 +38,7 @@ import { FlashcardSideComposer } from "./FlashcardSideComposer";
 import {
   CAUSA_ERRO_LABEL,
   STATUS_RESULTADO_LABEL,
+  AI_VARIATION_MODE_LABEL,
   type CausaErro,
   type QuestaoCaderno,
   type StatusResultado,
@@ -388,15 +390,30 @@ export function CadernoList({
               {q.disciplina}
             </span>
 
-            {cardsCount > 0 && (
-              <span
-                className="inline-flex items-center gap-1 rounded-full bg-[color-mix(in_srgb,var(--signal)_12%,var(--surface))] px-2 py-0.5 text-[10px] font-semibold text-[var(--signal)] border border-[color-mix(in_srgb,var(--signal)_25%,transparent)] shrink-0 whitespace-nowrap ml-auto"
-                title={`${cardsCount} flashcard(s) criado(s)`}
-              >
-                <Layers size={10} />
-                {cardsCount}
-              </span>
-            )}
+            <div className="flex items-center gap-1.5 shrink-0">
+              {q.is_exam_target && (
+                <span
+                  className="inline-flex items-center gap-1 rounded-full bg-[color-mix(in_srgb,var(--warn)_12%,var(--surface))] px-2 py-0.5 text-[10px] font-semibold text-[var(--warn)] border border-[color-mix(in_srgb,var(--warn)_25%,transparent)]"
+                  title={
+                    q.ai_variation_mode !== "none"
+                      ? `Questão-Alvo de Prova — variação: ${AI_VARIATION_MODE_LABEL[q.ai_variation_mode]}`
+                      : "Questão-Alvo de Prova"
+                  }
+                >
+                  <Target size={10} />
+                  Alvo
+                </span>
+              )}
+              {cardsCount > 0 && (
+                <span
+                  className="inline-flex items-center gap-1 rounded-full bg-[color-mix(in_srgb,var(--signal)_12%,var(--surface))] px-2 py-0.5 text-[10px] font-semibold text-[var(--signal)] border border-[color-mix(in_srgb,var(--signal)_25%,transparent)] whitespace-nowrap"
+                  title={`${cardsCount} flashcard(s) criado(s)`}
+                >
+                  <Layers size={10} />
+                  {cardsCount}
+                </span>
+              )}
+            </div>
           </div>
 
           {/* Miolo do Caderno: Assunto em Destaque Central Arejado */}
@@ -1084,6 +1101,25 @@ export function CadernoList({
               </div>
 
               <div className="flex flex-wrap items-center gap-1.5">
+                {readingQuestao.is_exam_target && (
+                  <span
+                    className="inline-flex items-center gap-1 rounded-full bg-[color-mix(in_srgb,var(--warn)_12%,var(--surface))] px-2.5 py-0.5 text-[10px] font-semibold text-[var(--warn)] border border-[color-mix(in_srgb,var(--warn)_25%,transparent)]"
+                    title={
+                      readingQuestao.ai_variation_mode !== "none"
+                        ? `Modo Simulado — variação: ${AI_VARIATION_MODE_LABEL[readingQuestao.ai_variation_mode]}`
+                        : "Questão-Alvo de Prova"
+                    }
+                  >
+                    <Target size={11} />
+                    Questão-Alvo
+                    {readingQuestao.ai_variation_mode !== "none" && (
+                      <span className="font-normal opacity-80">
+                        · {AI_VARIATION_MODE_LABEL[readingQuestao.ai_variation_mode]}
+                      </span>
+                    )}
+                  </span>
+                )}
+
                 <span
                   className={`rounded-full px-2.5 py-0.5 text-[10px] font-semibold ${
                     readingQuestao.status_resultado === "erro"

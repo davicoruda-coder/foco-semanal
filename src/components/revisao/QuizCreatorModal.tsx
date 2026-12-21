@@ -11,6 +11,7 @@ import {
   ListChecks,
   Loader2,
   Sparkles,
+  Target,
   Trash2,
   Upload,
   X,
@@ -29,6 +30,7 @@ import type {
   QuizSession,
   QuizSourceType,
 } from "@/lib/revisao/quiz-types";
+import { buildExamTargetSession, isPlayableExamTarget } from "@/lib/revisao/quiz-types";
 
 interface QuizCreatorModalProps {
   open: boolean;
@@ -48,7 +50,9 @@ export function QuizCreatorModal({
   const [selectedMateria, setSelectedMateria] = useState<string>("");
 
   // Base Interna
-  const [baseInternaMode, setBaseInternaMode] = useState<"caderno" | "cards">("caderno");
+  const [baseInternaMode, setBaseInternaMode] = useState<
+    "caderno" | "cards" | "alvos"
+  >("caderno");
 
   // Texto
   const [texto, setTexto] = useState("");
@@ -95,6 +99,14 @@ export function QuizCreatorModal({
       return c.nivel_dominio <= 1; // 0 = Novo, 1 = Difícil
     });
   }, [allFlashcards, selectedMateria]);
+
+  // Questões-Alvo de prova jogáveis (múltipla escolha com gabarito no texto)
+  const filteredAlvos = useMemo(() => {
+    return questoes.filter((q) => {
+      if (selectedMateria && q.disciplina !== selectedMateria) return false;
+      return isPlayableExamTarget(q);
+    });
+  }, [questoes, selectedMateria]);
 
   // Handler de upload de PDF
   const handlePdfUpload = async (file: File) => {
@@ -165,6 +177,20 @@ export function QuizCreatorModal({
     setLoading(true);
 
     try {
+      // Questões-Alvo: monta a sessão localmente (sem gastar IA de geração —
+      // a variação de cada aparição é buscada no player via /api/revisao/gerar-variacao)
+      if (sourceType === "base_interna" && baseInternaMode === "alvos") {
+        const session = buildExamTargetSession(filteredAlvos, selectedMateria);
+        if (!session) {
+          throw new Error(
+            "Nenhuma Questão-Alvo jogável encontrada. Marque questões como Alvo e cole o enunciado com alternativas e gabarito.",
+          );
+        }
+        onQuizReady(session);
+        onClose();
+        return;
+      }
+
       let finalContent = "";
       const imagesToSend: string[] = [];
 
@@ -259,9 +285,9 @@ export function QuizCreatorModal({
   const isFormValid = useMemo(() => {
     if (loading) return false;
     if (sourceType === "base_interna") {
-      return baseInternaMode === "caderno"
-        ? filteredErros.length > 0
-        : filteredCardsDificeis.length > 0;
+      if (baseInternaMode === "caderno") return filteredErros.length > 0;
+      if (baseInternaMode === "alvos") return filteredAlvos.length > 0;
+      return filteredCardsDificeis.length > 0;
     }
     if (sourceType === "texto") return texto.trim().length >= 40;
     if (sourceType === "pdf") return pdfExtractedText.length >= 40;
@@ -272,6 +298,7 @@ export function QuizCreatorModal({
     sourceType,
     baseInternaMode,
     filteredErros.length,
+    filteredAlvos.length,
     filteredCardsDificeis.length,
     texto,
     pdfExtractedText.length,
@@ -572,7 +599,7 @@ export function QuizCreatorModal({
         {/* ABA: BASE INTERNA */}
         {sourceType === "base_interna" && (
           <div className="space-y-3">
-            <div className="grid grid-cols-2 gap-2 rounded-xl bg-[color-mix(in_srgb,var(--ink)_4%,transparent)] p-1 text-xs">
+            <div className="grid grid-cols-3 gap-2 rounded-xl bg-[color-mix(in_srgb,var(--ink)_4%,transparent)] p-1 text-xs">
               <button
                 type="button"
                 onClick={() => setBaseInternaMode("caderno")}
@@ -583,6 +610,18 @@ export function QuizCreatorModal({
                 }`}
               >
                 Caderno de Erros ({filteredErros.length})
+              </button>
+              <button
+                type="button"
+                onClick={() => setBaseInternaMode("alvos")}
+                className={`inline-flex items-center justify-center gap-1 py-1.5 px-2 rounded-lg font-medium transition ${
+                  baseInternaMode === "alvos"
+                    ? "bg-[var(--surface)] text-[var(--warn)] shadow-xs font-semibold"
+                    : "text-[color-mix(in_srgb,var(--ink)_70%,transparent)]"
+                }`}
+              >
+                <Target size={13} className="shrink-0" />
+                Alvos ({filteredAlvos.length})
               </button>
               <button
                 type="button"
@@ -609,6 +648,20 @@ export function QuizCreatorModal({
                   </span>
                 ) : (
                   <span>Nenhum erro registrado com os filtros atuais.</span>
+                )
+              ) : baseInternaMode === "alvos" ? (
+                filteredAlvos.length > 0 ? (
+                  <span>
+                    Treino direto das suas{" "}
+                    <strong className="text-[var(--ink)]">
+                      {filteredAlvos.length} Questões-Alvo jogáveis
+                    </strong>{" "}
+                    — sem gastar IA de geração. No player, cada aparição pode ser embaralhada ou reescrita conforme o modo configurado em cada questão.
+                  </span>
+                ) : (
+                  <span>
+                    Nenhuma Questão-Alvo jogável: marque questões como Alvo e cole o enunciado com alternativas + gabarito.
+                  </span>
                 )
               ) : filteredCardsDificeis.length > 0 ? (
                 <span>

@@ -36,6 +36,9 @@ function RevisaoContent() {
 
   const [showQuizModal, setShowQuizModal] = useState(false);
   const [activeQuizSession, setActiveQuizSession] = useState<QuizSession | null>(null);
+  // Força remount do QuizRunner ao refazer: sem isso, o estado interno
+  // (respostas, retries de questão-alvo, variações aplicadas) persistia
+  const [quizRunKey, setQuizRunKey] = useState(0);
 
   useEffect(() => {
     // Boot coordenado: as duas cargas terminam juntas, sem cascatas
@@ -46,9 +49,11 @@ function RevisaoContent() {
   if (activeQuizSession) {
     return (
       <QuizRunner
+        key={quizRunKey}
         session={activeQuizSession}
         onExit={() => setActiveQuizSession(null)}
         onRestart={() => {
+          setQuizRunKey((k) => k + 1);
           setActiveQuizSession({
             ...activeQuizSession,
             userAnswers: {},

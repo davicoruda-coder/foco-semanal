@@ -8,6 +8,27 @@ export type StatusResultado = "erro" | "chute" | "pegadinha";
 /** Causa raiz do erro (tags rápidas). */
 export type CausaErro = "atencao" | "teoria" | "interpretacao";
 
+/**
+ * Modo de variação da questão pela IA (geração de variantes para treino).
+ * Valores em minúscula por convenção do banco — ver
+ * supabase/migrate-questoes-exam-target.sql.
+ */
+export type AIVariationMode =
+  | "none"
+  | "permutation"
+  | "semantic"
+  | "hybrid";
+
+/** Type guard: valida modo vindo de payload/UI/banco. */
+export function isAIVariationMode(value: unknown): value is AIVariationMode {
+  return (
+    value === "none" ||
+    value === "permutation" ||
+    value === "semantic" ||
+    value === "hybrid"
+  );
+}
+
 /** Nível de domínio na revisão espaçada. */
 export type NivelDominio = 0 | 1 | 2 | 3;
 
@@ -29,6 +50,13 @@ export const NIVEL_DOMINIO_LABEL: Record<NivelDominio, string> = {
   1: "Difícil",
   2: "Bom",
   3: "Dominado",
+};
+
+export const AI_VARIATION_MODE_LABEL: Record<AIVariationMode, string> = {
+  none: "Exata (sem variação)",
+  permutation: "Embaralhar alternativas",
+  semantic: "Variação semântica (IA)",
+  hybrid: "Adaptativo/Híbrido",
 };
 
 /** Bancas pré-sugeridas (autocomplete — campo livre). */
@@ -61,6 +89,10 @@ export interface QuestaoCaderno {
   status_resultado: StatusResultado;
   causa_erro: CausaErro;
   aprendizado_chave: string;
+  /** Questão-alvo de prova: priorizada em estatísticas e variantes por IA. */
+  is_exam_target: boolean;
+  /** Modo de variação por IA desta questão (default "none"). */
+  ai_variation_mode: AIVariationMode;
   created_at: string;
 }
 
@@ -122,6 +154,10 @@ export interface QuickCapturePayload {
   causa_erro: CausaErro;
   aprendizado_chave: string;
   criar_flashcard?: boolean;
+  /** Marca como questão-alvo de prova (default: false). */
+  is_exam_target?: boolean;
+  /** Modo de variação por IA desta questão (default: "none"). */
+  ai_variation_mode?: AIVariationMode;
 }
 
 /* ------------------------------------------------------------------ */

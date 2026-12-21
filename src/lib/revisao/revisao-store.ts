@@ -17,6 +17,7 @@ import type {
 } from "./types";
 import { calcularProximaRevisao, type RespostaRevisao } from "./spaced-repetition";
 import { deleteFlashcardImagesByUrls } from "./image-upload";
+import { isAIVariationMode } from "./types";
 
 /* ------------------------------------------------------------------ */
 /*  Helpers                                                            */
@@ -139,6 +140,57 @@ async function dbSupportsSoftDelete(
   return true;
 }
 
+let examTargetColumnsSupported: boolean | null = null;
+
+/**
+ * Detecta (1× por sessão) se questoes_caderno já tem as colunas
+ * is_exam_target/ai_variation_mode (ver migrate-questoes-exam-target.sql).
+ * Migração pendente no Supabase → o app segue funcionando sem os campos.
+ *
+ * Observação: usa GET com limit(1) (não head) porque browsers descartam o
+ * corpo de respostas HEAD — com head:true o código PGRST204 não seria
+ * legível no client (ver postgrest-js processResponse).
+ */
+async function dbSupportsExamTargetColumns(
+  supabase: SupabaseClient,
+): Promise<boolean> {
+  if (examTargetColumnsSupported !== null) {
+    return examTargetColumnsSupported;
+  }
+  const { error } = await supabase
+    .from("questoes_caderno")
+    .select("is_exam_target, ai_variation_mode")
+    .limit(1);
+  if (!error) {
+    examTargetColumnsSupported = true;
+  } else if (error.code === "PGRST204" || error.code === "42703") {
+    examTargetColumnsSupported = false;
+  } else {
+    // Erro transiente (rede/offline): assume suportado e deixa o fluxo
+    // normal reportar — nunca degrada para o caminho antigo por instabilidade.
+    return true;
+  }
+  return examTargetColumnsSupported;
+}
+
+/**
+ * Normaliza uma linha de questoes_caderno vinda do banco: garante
+ * is_exam_target/ai_variation_mode com defaults seguros mesmo quando a
+ * migração (migrate-questoes-exam-target.sql) ainda não foi aplicada.
+ */
+function normalizeQuestaoCaderno(
+  row: Record<string, unknown> | null | undefined,
+): QuestaoCaderno {
+  const q = (row ?? {}) as Partial<QuestaoCaderno> & Record<string, unknown>;
+  return {
+    ...q,
+    is_exam_target: q.is_exam_target === true,
+    ai_variation_mode: isAIVariationMode(q.ai_variation_mode)
+      ? q.ai_variation_mode
+      : "none",
+  } as QuestaoCaderno;
+}
+
 /** Coleta URLs de imagem válidas de linhas de flashcards. */
 function collectImageUrls(
   rows: Array<FlashcardImageColumns | null> | null | undefined,
@@ -229,6 +281,16 @@ function gerarFlashcard(
 /*  CRUD: Questões do Caderno                                          */
 /* ------------------------------------------------------------------ */
 
+/* Colunas explícitas de questoes_caderno (todo o QuestaoCaderno;
+   exclui deleted_at da resposta). */
+const QUESTOES_COLUMNS =
+  "id, user_id, codigo_questao, link_questao, link_video, enunciado_texto, banca, disciplina, assunto, status_resultado, causa_erro, aprendizado_chave, created_at";
+
+/* Mesmas colunas + questões-alvo/variação IA
+   (ver migrate-questoes-exam-target.sql). */
+const QUESTOES_COLUMNS_EXAM_TARGET =
+  "id, user_id, codigo_questao, link_questao, link_video, enunciado_texto, banca, disciplina, assunto, status_resultado, causa_erro, aprendizado_chave, is_exam_target, ai_variation_mode, created_at";
+
 export async function addQuestao(
   payload: QuickCapturePayload,
 ): Promise<{
@@ -241,7 +303,7 @@ export async function addQuestao(
   const auth = await getAuthedClient();
   if (!auth) return null;
 
-  const row = {
+  const row: Record<string, unknown> = {
     user_id: auth.userId,
     codigo_questao: clampText(payload.codigo_questao, 50),
     link_questao: sanitizeUrl(payload.link_questao),
@@ -253,13 +315,34 @@ export async function addQuestao(
     status_resultado: payload.status_resultado,
     causa_erro: payload.causa_erro,
     aprendizado_chave: clampText(payload.aprendizado_chave, 8000),
+    // Questões-alvo + variação por IA (migrate-questoes-exam-target.sql)
+    is_exam_target: payload.is_exam_target === true,
+    ai_variation_mode: isAIVariationMode(payload.ai_variation_mode)
+      ? payload.ai_variation_mode
+      : ("none" as const),
   };
 
-  const { data: questao, error: qErr } = await auth.supabase
+  let { data: questao, error: qErr } = await auth.supabase
     .from("questoes_caderno")
     .insert(row)
     .select()
     .single();
+
+  // Fallback: migração pendente no Supabase (colunas novas não existem) —
+  // insere sem elas, mesmo padrão de resiliência de addFlashcardManual
+  if (qErr && (qErr.code === "PGRST204" || qErr.code === "42703")) {
+    const fallbackRow = { ...row };
+    delete fallbackRow.is_exam_target;
+    delete fallbackRow.ai_variation_mode;
+    const retry = await auth.supabase
+      .from("questoes_caderno")
+      .insert(fallbackRow)
+      .select()
+      .single();
+    questao = retry.data;
+    qErr = retry.error;
+  }
+
   assertOk("insert questao", qErr);
 
   let flashcard: Flashcard | null = null;
@@ -334,7 +417,7 @@ export async function addQuestao(
   }
 
   return {
-    questao: questao as QuestaoCaderno,
+    questao: normalizeQuestaoCaderno(questao),
     flashcard,
     flashcards,
     count: flashcards.length,
@@ -349,13 +432,17 @@ export async function listQuestoes(
   if (!auth) return [];
 
   const alive = await dbSupportsSoftDelete(auth.supabase);
+  const examTarget = await dbSupportsExamTargetColumns(auth.supabase);
 
-  // Colunas explícitas (todo o QuestaoCaderno; exclui deleted_at da resposta)
+  // Colunas explícitas (todo o QuestaoCaderno; exclui deleted_at da resposta).
+  // Migração pendente → lista antiga, sem as colunas novas.
+  const columns = examTarget
+    ? QUESTOES_COLUMNS_EXAM_TARGET
+    : QUESTOES_COLUMNS;
+
   let query = auth.supabase
     .from("questoes_caderno")
-    .select(
-      "id, user_id, codigo_questao, link_questao, link_video, enunciado_texto, banca, disciplina, assunto, status_resultado, causa_erro, aprendizado_chave, created_at",
-    )
+    .select(columns)
     .eq("user_id", auth.userId);
 
   // Soft-delete: só linhas vivas
@@ -376,7 +463,12 @@ export async function listQuestoes(
 
   const { data, error } = await query;
   assertOk("list questoes", error);
-  return (data ?? []) as QuestaoCaderno[];
+  // Nota de tipos: o parser de tipos do postgrest-js só processa literais
+  // individuais — com a união das duas listas o `data` volta tipado como
+  // erro de parser. O client não é tipado de qualquer forma e as linhas
+  // passam pelo normalizeQuestaoCaderno, que aplica os defaults seguros.
+  const rows = (data ?? []) as unknown as Record<string, unknown>[];
+  return rows.map(normalizeQuestaoCaderno);
 }
 
 /**
@@ -430,12 +522,41 @@ export async function updateQuestao(
     row.causa_erro = updates.causa_erro;
   if (updates.aprendizado_chave !== undefined)
     row.aprendizado_chave = clampText(updates.aprendizado_chave, 8000);
+  // Questões-alvo + variação por IA (migrate-questoes-exam-target.sql);
+  // valor inválido de modo é ignorado (mantém o atual no banco)
+  if (updates.is_exam_target !== undefined)
+    row.is_exam_target = updates.is_exam_target === true;
+  if (isAIVariationMode(updates.ai_variation_mode))
+    row.ai_variation_mode = updates.ai_variation_mode;
 
-  const { error } = await auth.supabase
+  let { error } = await auth.supabase
     .from("questoes_caderno")
     .update(row)
     .eq("id", id)
     .eq("user_id", auth.userId);
+
+  // Fallback: migração pendente no Supabase (colunas novas não existem) —
+  // atualiza sem elas, mesmo padrão de resiliência de updateFlashcard
+  if (
+    error &&
+    (error.code === "PGRST204" || error.code === "42703") &&
+    ("is_exam_target" in row || "ai_variation_mode" in row)
+  ) {
+    const fallbackRow = { ...row };
+    delete fallbackRow.is_exam_target;
+    delete fallbackRow.ai_variation_mode;
+    if (Object.keys(fallbackRow).length > 0) {
+      const retry = await auth.supabase
+        .from("questoes_caderno")
+        .update(fallbackRow)
+        .eq("id", id)
+        .eq("user_id", auth.userId);
+      error = retry.error;
+    } else {
+      error = null;
+    }
+  }
+
   assertOk("update questao", error);
 }
 

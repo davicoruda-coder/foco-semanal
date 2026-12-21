@@ -1,16 +1,17 @@
 "use client";
 
-import { useMemo, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import {
   AlertCircle,
   ArrowRight,
   BookMarked,
   Check,
   CheckCircle2,
-  Clock,
-  Layers,
+  Loader2,
   RotateCcw,
+  ShieldCheck,
   Sparkles,
+  Target,
   Trophy,
   X,
   XCircle,
@@ -19,12 +20,53 @@ import { useApp } from "@/components/AppProvider";
 import { useRevisao } from "@/components/revisao/RevisaoProvider";
 import { FormattedRuleText, MathInlineText } from "./FormattedRuleText";
 import { saveQuizSession } from "@/lib/revisao/quiz-store";
+import {
+  AI_VARIATION_MODE_LABEL,
+  isAIVariationMode,
+  type AIVariationMode,
+} from "@/lib/revisao/types";
 import type { QuizQuestion, QuizSession } from "@/lib/revisao/quiz-types";
 
 interface QuizRunnerProps {
   session: QuizSession;
   onExit: () => void;
   onRestart: () => void;
+}
+
+/** Máximo de reinserções de uma questão-alvo na mesma sessão. */
+const MAX_EXAM_TARGET_RETRIES = 2;
+
+/**
+ * Metadados da instância de variação exibida — vindos de
+ * POST /api/revisao/gerar-variacao (QuestaoVariationInstance).
+ */
+interface VariationMeta {
+  modeUsed: AIVariationMode;
+  fallbackReason: string;
+  verificadoPeloCritico: boolean;
+  answerInferred: boolean;
+}
+
+/** id base da aparição (retries usam `${baseId}#r${n}`). */
+function baseQuestionId(id: string): string {
+  return id.split("#r")[0];
+}
+
+/** Última aparição respondida por questão base — usado no score final. */
+function computeUniqueResults(
+  questions: QuizQuestion[],
+  userAnswers: Record<string, number>,
+): { total: number; correct: number } {
+  const lastById = new Map<string, QuizQuestion>();
+  for (const q of questions) {
+    if (userAnswers[q.id] === undefined) continue; // aparição não respondida
+    lastById.set(baseQuestionId(q.id), q);
+  }
+  let correct = 0;
+  for (const q of lastById.values()) {
+    if (userAnswers[q.id] === q.answerIndex) correct++;
+  }
+  return { total: lastById.size, correct };
 }
 
 export function QuizRunner({ session: initialSession, onExit, onRestart }: QuizRunnerProps) {
@@ -37,6 +79,10 @@ export function QuizRunner({ session: initialSession, onExit, onRestart }: QuizR
   const [isAnswered, setIsAnswered] = useState(false);
   const [isFinished, setIsFinished] = useState(Boolean(initialSession.completedAt));
 
+  // Metadados da variação exibida na aparição atual (POST /api/revisao/gerar-variacao).
+  // Resetados em handleNext ao avançar — o loading é derivado, não guardado
+  const [variationMeta, setVariationMeta] = useState<VariationMeta | null>(null);
+
   // Rastreamento de ações pós-erro para cada questão
   const [addedToCaderno, setAddedToCaderno] = useState<Record<string, boolean>>({});
   const [addedToCards, setAddedToCards] = useState<Record<string, boolean>>({});
@@ -44,6 +90,101 @@ export function QuizRunner({ session: initialSession, onExit, onRestart }: QuizR
   const startTimeRef = useState(() => Date.now())[0];
 
   const currentQ: QuizQuestion | undefined = session.questions[currentIndex];
+  const currentTarget = currentQ?.examTarget;
+
+  // Cópia prístina (pré-variação) das questões da sessão: reinserções de
+  // questão-alvo partem do conteúdo original, não da variação exibida
+  const pristineQuestionsRef = useRef<QuizQuestion[]>(initialSession.questions);
+
+  // Loading derivado: aparição com variação ativa cuja instância ainda não chegou
+  const variationLoading =
+    Boolean(currentTarget && currentTarget.aiVariationMode !== "none") &&
+    variationMeta === null;
+
+  /* ---------------------------------------------------------------- */
+  /*  Questões-Alvo: busca a instância de variação a cada aparição     */
+  /* ---------------------------------------------------------------- */
+
+  useEffect(() => {
+    const q = session.questions[currentIndex];
+    const target = q?.examTarget;
+    if (!q || !target || target.aiVariationMode === "none") return;
+
+    let cancelled = false;
+
+    (async () => {
+      try {
+        const res = await fetch("/api/revisao/gerar-variacao", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ questao_id: target.questaoId }),
+        });
+        const data = await res.json().catch(() => null);
+        if (cancelled) return;
+
+        if (res.ok && data?.success && data.variation) {
+          const v = data.variation;
+          setVariationMeta({
+            // Normaliza o modo antes de entrar no estado (defesa contra
+            // payload inesperado — convenção normalize* do projeto)
+            modeUsed: isAIVariationMode(v.mode_used) ? v.mode_used : "none",
+            fallbackReason:
+              typeof v.fallback_reason === "string" ? v.fallback_reason : "",
+            verificadoPeloCritico: Boolean(v.verificado_pelo_critico),
+            answerInferred: Boolean(v.answer_inferred),
+          });
+          // Aplica a variação na aparição atual (enunciado/opções/gabarito/
+          // comentário) — apenas se ainda não foi respondida: quem respondeu
+          // antes da variação chegar treinou pela questão original, e a
+          // resposta registrada vale para o conteúdo que viu de fato
+          setSession((prev) => {
+            if (prev.userAnswers[q.id] !== undefined) return prev;
+            const questions = [...prev.questions];
+            const idx = questions.findIndex((item) => item.id === q.id);
+            if (idx < 0) return prev;
+            const answerIndex =
+              typeof v.answerIndex === "number" && v.answerIndex >= 0
+                ? v.answerIndex
+                : questions[idx].answerIndex;
+            questions[idx] = {
+              ...questions[idx],
+              statement: v.statement || questions[idx].statement,
+              options:
+                Array.isArray(v.options) && v.options.length > 0
+                  ? v.options
+                  : questions[idx].options,
+              answerIndex,
+              explanation: v.explanation || questions[idx].explanation,
+            };
+            return { ...prev, questions };
+          });
+        } else {
+          // Fallback seguro: segue com a questão original
+          setVariationMeta({
+            modeUsed: "none",
+            fallbackReason:
+              (data && typeof data.error === "string" && data.error) ||
+              "Variação indisponível no momento — questão original exibida",
+            verificadoPeloCritico: false,
+            answerInferred: false,
+          });
+        }
+      } catch {
+        if (cancelled) return;
+        setVariationMeta({
+          modeUsed: "none",
+          fallbackReason: "Falha de rede ao buscar variação — questão original exibida",
+          verificadoPeloCritico: false,
+          answerInferred: false,
+        });
+      }
+    })();
+
+    return () => {
+      cancelled = true;
+    };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [currentIndex, currentQ?.id]);
 
   const handleSelectOption = (idx: number) => {
     if (isAnswered || !currentQ) return;
@@ -52,12 +193,42 @@ export function QuizRunner({ session: initialSession, onExit, onRestart }: QuizR
 
     const isCorrect = idx === currentQ.answerIndex;
     const nextAnswers = { ...session.userAnswers, [currentQ.id]: idx };
-    const nextCorrectCount = session.correctCount + (isCorrect ? 1 : 0);
+
+    // Questão-Alvo errada com variação ativa: reinserida no fim da fila a
+    // partir do conteúdo ORIGINAL — a nova aparição busca outra instância
+    // em /api/revisao/gerar-variacao, treinando o raciocínio e não a
+    // posição da letra. Modo "none" não reinseriria nada de novo (o aluno
+    // acabou de ver o gabarito); retries têm limite.
+    const target = currentQ.examTarget;
+    const retryCount = target?.retryCount ?? 0;
+    const shouldRetry =
+      !isCorrect &&
+      target !== undefined &&
+      target.aiVariationMode !== "none" &&
+      retryCount < MAX_EXAM_TARGET_RETRIES;
+
+    const nextQuestions =
+      shouldRetry && target
+        ? [
+            ...session.questions,
+            {
+              ...(pristineQuestionsRef.current.find(
+                (item) => item.id === baseQuestionId(currentQ.id),
+              ) ?? currentQ),
+              id: `${baseQuestionId(currentQ.id)}#r${retryCount + 1}`,
+              examTarget: { ...target, retryCount: retryCount + 1 },
+            },
+          ]
+        : session.questions;
+
+    // Score derivado da última resposta de cada questão base (sem dupla contagem)
+    const { correct } = computeUniqueResults(nextQuestions, nextAnswers);
 
     const updatedSession: QuizSession = {
       ...session,
+      questions: nextQuestions,
       userAnswers: nextAnswers,
-      correctCount: nextCorrectCount,
+      correctCount: correct,
     };
     setSession(updatedSession);
   };
@@ -65,22 +236,35 @@ export function QuizRunner({ session: initialSession, onExit, onRestart }: QuizR
   const handleNext = () => {
     if (currentIndex < session.questions.length - 1) {
       setCurrentIndex((prev) => prev + 1);
+      // Limpa completamente a aparição anterior: alternativa, feedback e
+      // metadados da variação (o loading é derivado de variationMeta)
       setSelectedOption(null);
       setIsAnswered(false);
+      setVariationMeta(null);
     } else {
       finishQuiz();
     }
   };
 
   const finishQuiz = () => {
-    const total = session.questions.length;
-    const correct = session.correctCount;
-    const scorePercentage = total > 0 ? Math.round((correct / total) * 100) : 0;
+    // Score por questão base (retries de questão-alvo não inflam o total —
+    // vale a última resposta de cada questão)
+    const { total, correct } = computeUniqueResults(
+      session.questions,
+      session.userAnswers,
+    );
+    const scorePercentage =
+      session.totalQuestions > 0
+        ? Math.round((correct / session.totalQuestions) * 100)
+        : total > 0
+          ? Math.round((correct / total) * 100)
+          : 0;
     const nowIso = new Date().toISOString();
 
     const completed: QuizSession = {
       ...session,
       completedAt: nowIso,
+      correctCount: correct,
       scorePercentage,
     };
 
@@ -142,7 +326,14 @@ export function QuizRunner({ session: initialSession, onExit, onRestart }: QuizR
 
   // Se já finalizou, mostra a tela de resumo final
   if (isFinished) {
-    const wrongQuestions = session.questions.filter(
+    // Repeats: só a última aparição respondida de cada questão base conta —
+    // aparição não respondida de retry nunca deve listar como errada.
+    const lastById = new Map<string, QuizQuestion>();
+    for (const q of session.questions) {
+      if (session.userAnswers[q.id] === undefined) continue;
+      lastById.set(baseQuestionId(q.id), q);
+    }
+    const wrongQuestions = Array.from(lastById.values()).filter(
       (q) => session.userAnswers[q.id] !== q.answerIndex,
     );
 
@@ -191,7 +382,7 @@ export function QuizRunner({ session: initialSession, onExit, onRestart }: QuizR
               Questões que você errou ({wrongQuestions.length})
             </h3>
             <div className="space-y-3">
-              {wrongQuestions.map((q, idx) => (
+              {wrongQuestions.map((q) => (
                 <div
                   key={q.id}
                   className="surface rounded-xl border border-rose-500/20 bg-rose-500/5 p-4 space-y-2.5"
@@ -286,6 +477,66 @@ export function QuizRunner({ session: initialSession, onExit, onRestart }: QuizR
 
       {/* Card da Questão */}
       <div className="surface rounded-2xl border border-[var(--line)] p-5 shadow-xs space-y-4">
+        {/* Questões-Alvo: badge da aparição + status da variação em exibição */}
+        {currentTarget && (
+          <div className="flex flex-wrap items-center gap-1.5">
+            <span
+              className="inline-flex items-center gap-1 rounded-full border border-[color-mix(in_srgb,var(--warn)_25%,transparent)] bg-[color-mix(in_srgb,var(--warn)_12%,var(--surface))] px-2.5 py-0.5 text-[10px] font-semibold text-[var(--warn)]"
+              title={`Questão-Alvo de prova — modo: ${AI_VARIATION_MODE_LABEL[currentTarget.aiVariationMode]}`}
+            >
+              <Target size={11} className="shrink-0" />
+              Questão-Alvo
+              {currentTarget.retryCount > 0 && (
+                <span className="font-normal opacity-80">
+                  · {currentTarget.retryCount + 1}ª tentativa
+                </span>
+              )}
+            </span>
+
+            {variationLoading ? (
+              <span className="inline-flex items-center gap-1 rounded-full bg-[color-mix(in_srgb,var(--ink)_6%,transparent)] px-2.5 py-0.5 text-[10px] font-medium text-[color-mix(in_srgb,var(--ink)_65%,transparent)]">
+                <Loader2 size={11} className="animate-spin" />
+                Gerando variação de treino…
+              </span>
+            ) : variationMeta ? (
+              <>
+                {variationMeta.modeUsed !== "none" && (
+                  <span
+                    className="inline-flex items-center gap-1 rounded-full border border-[color-mix(in_srgb,var(--signal)_25%,transparent)] bg-[color-mix(in_srgb,var(--signal)_10%,var(--surface))] px-2.5 py-0.5 text-[10px] font-semibold text-[var(--signal)]"
+                    title={
+                      variationMeta.verificadoPeloCritico
+                        ? "Instância de treino auditada pelo crítico (exatas/lógica)"
+                        : "Modo de variação gerado para esta aparição"
+                    }
+                  >
+                    {variationMeta.verificadoPeloCritico && (
+                      <ShieldCheck size={11} className="shrink-0" />
+                    )}
+                    {AI_VARIATION_MODE_LABEL[variationMeta.modeUsed]}
+                  </span>
+                )}
+                {variationMeta.answerInferred && (
+                  <span
+                    className="inline-flex items-center gap-1 rounded-full bg-[color-mix(in_srgb,var(--warn)_10%,var(--surface))] px-2.5 py-0.5 text-[10px] font-medium text-[var(--warn)]"
+                    title="O gabarito original não estava no texto colado; a IA o inferiu nesta variação"
+                  >
+                    Gabarito inferido pela IA
+                  </span>
+                )}
+                {variationMeta.fallbackReason && (
+                  <span
+                    className="inline-flex min-w-0 items-center gap-1 truncate rounded-full bg-[color-mix(in_srgb,var(--warn)_10%,var(--surface))] px-2.5 py-0.5 text-[10px] font-medium text-[var(--warn)]"
+                    title={variationMeta.fallbackReason}
+                  >
+                    <AlertCircle size={11} className="shrink-0" />
+                    {variationMeta.fallbackReason}
+                  </span>
+                )}
+              </>
+            ) : null}
+          </div>
+        )}
+
         <FormattedRuleText
           text={currentQ.statement}
           className="text-sm sm:text-base font-semibold leading-relaxed text-[var(--ink)]"

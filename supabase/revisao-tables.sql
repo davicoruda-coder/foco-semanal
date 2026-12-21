@@ -46,6 +46,12 @@ CREATE TABLE IF NOT EXISTS questoes_caderno (
   causa_erro        TEXT NOT NULL
                     CHECK (causa_erro IN ('atencao', 'teoria', 'interpretacao')),
   aprendizado_chave TEXT,
+  -- Questão-alvo de prova (ver migrate-questoes-exam-target.sql)
+  is_exam_target    BOOLEAN NOT NULL DEFAULT false,
+  -- Modo de variação por IA: 'none' | 'permutation' | 'semantic' | 'hybrid'
+  ai_variation_mode TEXT NOT NULL DEFAULT 'none'
+                    CONSTRAINT questoes_caderno_ai_variation_mode_valid
+                    CHECK (ai_variation_mode IN ('none', 'permutation', 'semantic', 'hybrid')),
   created_at        TIMESTAMPTZ NOT NULL DEFAULT now()
 );
 

@@ -11,12 +11,15 @@ import {
   Loader2,
   Plus,
   Sparkles,
+  Target,
   Video,
 } from "lucide-react";
 import {
+  AI_VARIATION_MODE_LABEL,
   BANCAS_SUGERIDAS,
   CAUSA_ERRO_LABEL,
   STATUS_RESULTADO_LABEL,
+  type AIVariationMode,
   type CausaErro,
   type QuestaoCaderno,
   type QuickCapturePayload,
@@ -198,6 +201,14 @@ export function QuickCaptureForm({
     Boolean(initialData?.enunciado_texto || initialData?.link_video),
   );
 
+  /* Questão-Alvo de prova + modo de variação por IA */
+  const [isExamTarget, setIsExamTarget] = useState(
+    Boolean(initialData?.is_exam_target),
+  );
+  const [variationMode, setVariationMode] = useState<AIVariationMode>(
+    initialData?.ai_variation_mode || "none",
+  );
+
   const [saving, setSaving] = useState(false);
   const [criarFlashcard, setCriarFlashcard] = useState(false);
   const [feedback, setFeedback] = useState<{
@@ -280,6 +291,9 @@ export function QuickCaptureForm({
         causa_erro: causa,
         aprendizado_chave: aprendizado.trim(),
         criar_flashcard: isEditing ? false : criarFlashcard,
+        // Questões-alvo + variação por IA (migrate-questoes-exam-target.sql)
+        is_exam_target: isExamTarget,
+        ai_variation_mode: isExamTarget ? variationMode : "none",
       };
 
       if (isEditing && initialData) {
@@ -339,6 +353,8 @@ export function QuickCaptureForm({
           setResultado("erro");
           setCausa("teoria");
           setCriarFlashcard(false);
+          setIsExamTarget(false);
+          setVariationMode("none");
           feedbackTimer.current = setTimeout(() => setFeedback(null), 4000);
           onSuccess?.();
         } else {
@@ -361,6 +377,8 @@ export function QuickCaptureForm({
       linkVideo,
       enunciado,
       criarFlashcard,
+      isExamTarget,
+      variationMode,
       addQuestao,
       parseCodigoOuLink,
       onSuccess,
@@ -524,6 +542,81 @@ export function QuickCaptureForm({
         <p className="mt-0.5 text-right text-[10px] text-[color-mix(in_srgb,var(--ink)_35%,transparent)]">
           {aprendizado.length}/8000
         </p>
+      </div>
+
+      {/* Questão-Alvo de Prova + Modo de Variação por IA */}
+      <div
+        className={`rounded-[var(--radius)] border p-3.5 transition-all duration-150 ${
+          isExamTarget
+            ? "border-[color-mix(in_srgb,var(--warn)_45%,var(--line))] bg-[color-mix(in_srgb,var(--warn)_6%,var(--surface))] shadow-xs"
+            : "border-[var(--line)] bg-[color-mix(in_srgb,var(--mist)_40%,var(--surface))] hover:bg-[var(--mist)]/60"
+        }`}
+      >
+        <label className="flex items-start gap-3 cursor-pointer text-xs">
+          <input
+            type="checkbox"
+            checked={isExamTarget}
+            onChange={(e) => {
+              const next = e.target.checked;
+              setIsExamTarget(next);
+              // Desmarcar reseta o modo de variação (default seguro)
+              if (!next) setVariationMode("none");
+            }}
+            className="mt-0.5 size-4 rounded border-[var(--line)] text-[var(--warn)] focus:ring-[var(--warn)] cursor-pointer accent-[var(--warn)]"
+          />
+          <div className="space-y-1 select-none min-w-0">
+            <div className="flex items-center gap-2 flex-wrap">
+              <span className="font-bold text-[var(--ink)] flex items-center gap-1.5">
+                <Target size={13} className="text-[var(--warn)] shrink-0" />
+                Questão-Alvo de Prova
+              </span>
+              <span className="inline-flex items-center gap-1 rounded-full bg-[color-mix(in_srgb,var(--warn)_12%,transparent)] px-2 py-0.5 text-[10px] font-semibold text-[var(--warn)]">
+                Simulado
+              </span>
+            </div>
+            <p className="text-[11px] text-[color-mix(in_srgb,var(--ink)_60%,transparent)] leading-relaxed">
+              Marque se a questão é um alvo de prova. No modo Simulado, o jogador de revisão gera instâncias de treino (variação) a cada aparição — você treina o raciocínio, não a posição da letra.
+            </p>
+          </div>
+        </label>
+
+        {isExamTarget && (
+          <div className="mt-3 space-y-1.5">
+            <label className="block text-[10px] font-bold uppercase tracking-wider text-[color-mix(in_srgb,var(--ink)_55%,transparent)]">
+              Modo de variação
+            </label>
+            <div className="grid grid-cols-1 gap-1.5 sm:grid-cols-2" role="radiogroup" aria-label="Modo de variação">
+              {(Object.entries(AI_VARIATION_MODE_LABEL) as [AIVariationMode, string][]).map(
+                ([key, label]) => (
+                  <button
+                    key={key}
+                    type="button"
+                    role="radio"
+                    aria-checked={variationMode === key}
+                    onClick={() => setVariationMode(key)}
+                    className={`flex items-center gap-1.5 rounded-[var(--radius-tag)] border px-3 py-2 text-left text-[11px] font-semibold transition ${
+                      variationMode === key
+                        ? "border-[var(--warn)] bg-[color-mix(in_srgb,var(--warn)_12%,var(--surface))] text-[var(--warn)] shadow-xs"
+                        : "border-[var(--line)] bg-[var(--surface)] text-[color-mix(in_srgb,var(--ink)_65%,transparent)] hover:bg-[var(--mist)] hover:text-[var(--ink)]"
+                    }`}
+                  >
+                    <span
+                      className={`size-2 shrink-0 rounded-full transition ${
+                        variationMode === key
+                          ? "bg-[var(--warn)]"
+                          : "bg-[color-mix(in_srgb,var(--ink)_25%,transparent)]"
+                      }`}
+                    />
+                    {label}
+                  </button>
+                ),
+              )}
+            </div>
+            <p className="text-[10px] leading-relaxed text-[color-mix(in_srgb,var(--ink)_50%,transparent)]">
+              Para a variação funcionar, cole o enunciado com as alternativas em “Mais campos”. Embaralhar é 100% local; os modos com IA usam sua cota diária.
+            </p>
+          </div>
+        )}
       </div>
 
       {/* Campos Opcionais Expansíveis */}

@@ -1,6 +1,6 @@
 "use client";
 
-import { useEffect, useMemo, useState } from "react";
+import { useMemo, useState } from "react";
 import {
   BrainCircuit,
   Calendar,
@@ -14,6 +14,7 @@ import {
   RotateCcw,
   Search,
   Sparkles,
+  Target,
   Trash2,
   Trophy,
 } from "lucide-react";
@@ -36,23 +37,24 @@ function getSourceBadge(source: QuizSourceType) {
       return { label: "Print/Foto", icon: ImageIcon };
     case "base_interna":
       return { label: "Base Interna", icon: BrainCircuit };
+    case "questoes_alvo":
+      return { label: "Questões-Alvo", icon: Target };
     default:
       return { label: "IA", icon: Sparkles };
   }
 }
 
 export function QuizTabContent({ onStartNewQuiz, onPlayQuiz }: QuizTabContentProps) {
-  const [sessions, setSessions] = useState<QuizSession[]>([]);
+  // Inicialização lazy: lê o histórico salvo na primeira renderização — o
+  // componente só monta na aba "Quiz" (client), e isso evita setState
+  // síncrono dentro de efeito só para popular o estado inicial
+  const [sessions, setSessions] = useState<QuizSession[]>(() => getQuizSessions());
   const [search, setSearch] = useState("");
   const [sessionToDelete, setSessionToDelete] = useState<QuizSession | null>(null);
 
   const loadSessions = () => {
     setSessions(getQuizSessions());
   };
-
-  useEffect(() => {
-    loadSessions();
-  }, []);
 
   const filteredSessions = useMemo(() => {
     if (!search.trim()) return sessions;
