@@ -18,8 +18,10 @@ import {
 } from "lucide-react";
 import type { Flashcard, MateriaRevisao } from "@/lib/revisao/types";
 import { filterDeckCards } from "@/lib/revisao/deck-utils";
+import { findDeckLabelConflicts } from "@/lib/revisao/label-utils";
 import { ConfirmDialog } from "@/components/ConfirmDialog";
 import { useRevisao } from "./RevisaoProvider";
+import { MateriaDeckSelect } from "./MateriaDeckSelect";
 import { FlashcardPlayer } from "./FlashcardPlayer";
 import { AIFlashcardGenerator } from "./AIFlashcardGenerator";
 import { FlashcardManagerModal } from "./FlashcardManagerModal";
@@ -42,6 +44,7 @@ export function FlashcardDeckList() {
     deleteDeckCompletely,
     isDeckPaused,
     togglePauseDeck,
+    deckLabelCandidates,
   } = useRevisao();
 
   const [activeDeck, setActiveDeck] = useState<ActiveDeckState>(null);
@@ -97,10 +100,22 @@ export function FlashcardDeckList() {
   }, [materias, onlyWithPendingCards, searchTerm, materiaCountsHoje]);
 
   /* Criar nova matéria */
+  // Duplicidade do nome digitado: o seletor avisa e oferece "Usar esta";
+  // aqui fica a trava de fato (o botão salva desabilitado enquanto houver
+  // match exato normalizado que não seja o nome canônico do deck)
+  const newDeckConflict = useMemo(
+    () => findDeckLabelConflicts(newMateriaName, deckLabelCandidates),
+    [newMateriaName, deckLabelCandidates],
+  );
+  const newDeckBlocked = Boolean(
+    newDeckConflict.exact &&
+      newDeckConflict.exact.nome !== newMateriaName.trim(),
+  );
+
   async function handleCreateMateria(e: React.FormEvent) {
     e.preventDefault();
     const trimmed = newMateriaName.trim();
-    if (!trimmed) return;
+    if (!trimmed || newDeckBlocked) return;
 
     setSavingMateria(true);
     await addMateria(trimmed);
@@ -392,21 +407,35 @@ export function FlashcardDeckList() {
               </button>
             </div>
 
-            <div className="flex flex-col sm:flex-row gap-2">
-              <input
-                type="text"
-                autoFocus
-                value={newMateriaName}
-                onChange={(e) => setNewMateriaName(e.target.value)}
-                placeholder="Nome do deck (ex: Português, RLM, Vocabulário, Fórmulas...)"
-                required
-                className="flex-1 rounded-[var(--radius-btn)] border border-[var(--line)] bg-[var(--surface)] px-3 py-2 text-sm text-[var(--ink)] outline-none focus:border-[var(--signal)]"
-              />
-              <div className="flex gap-2">
+            <div className="flex flex-col sm:flex-row sm:items-start gap-2">
+              <div className="flex-1 min-w-0">
+                <MateriaDeckSelect
+                  label="Nome do deck"
+                  required
+                  autoFocus
+                  value={newMateriaName}
+                  onChange={setNewMateriaName}
+                  placeholder="Nome do deck (ex: Português, RLM, Vocabulário, Fórmulas...)"
+                  createLabel="Novo deck"
+                  onUseExisting={(nome) => {
+                    // O deck já existe: nada a criar — fecha o form e
+                    // localiza-o na grade via busca
+                    setShowNewMateria(false);
+                    setNewMateriaName("");
+                    setSearchTerm(nome);
+                  }}
+                />
+              </div>
+              <div className="flex gap-2 sm:pt-5">
                 <button
                   type="submit"
-                  disabled={savingMateria || !newMateriaName.trim()}
-                  className="rounded-[var(--radius-btn)] bg-[var(--signal)] px-4 py-2 text-xs sm:text-sm font-semibold text-white transition hover:brightness-110 disabled:opacity-50"
+                  disabled={savingMateria || !newMateriaName.trim() || newDeckBlocked}
+                  title={
+                    newDeckBlocked
+                      ? "Já existe um deck com esse nome — use a sugestão do seletor"
+                      : undefined
+                  }
+                  className="rounded-[var(--radius-btn)] bg-[var(--signal)] px-4 py-2 text-xs sm:text-sm font-semibold text-white transition hover:brightness-110 disabled:opacity-50 disabled:cursor-not-allowed whitespace-nowrap"
                 >
                   {savingMateria ? "Salvando..." : "Salvar Deck"}
                 </button>
@@ -416,7 +445,7 @@ export function FlashcardDeckList() {
                     setShowNewMateria(false);
                     setNewMateriaName("");
                   }}
-                  className="rounded-[var(--radius-btn)] border border-[var(--line)] bg-[var(--surface)] px-3 py-2 text-xs sm:text-sm font-medium text-[var(--ink)] hover:bg-[var(--mist)]"
+                  className="rounded-[var(--radius-btn)] border border-[var(--line)] bg-[var(--surface)] px-3 py-2 text-xs sm:text-sm font-medium text-[var(--ink)] hover:bg-[var(--mist)] whitespace-nowrap"
                 >
                   Cancelar
                 </button>

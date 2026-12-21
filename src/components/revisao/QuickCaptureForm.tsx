@@ -26,6 +26,8 @@ import {
   type StatusResultado,
 } from "@/lib/revisao/types";
 import { useRevisao } from "./RevisaoProvider";
+import { MateriaDeckSelect } from "./MateriaDeckSelect";
+import { findDeckLabelConflicts } from "@/lib/revisao/label-utils";
 
 const URL_REGEX = /^https?:\/\/.+/i;
 
@@ -180,7 +182,8 @@ export function QuickCaptureForm({
   /** Modo de variação inicial para novas capturas (ignorado em edição). */
   defaultVariationMode?: AIVariationMode;
 }) {
-  const { addQuestao, updateQuestao, materias, addMateria } = useRevisao();
+  const { addQuestao, updateQuestao, addMateria, deckLabelCandidates } =
+    useRevisao();
   const isEditing = Boolean(initialData);
   // Fluxo da aba Alvos: nova captura pré-marcada como Questão-Alvo. Em
   // edição (ficha do Caderno ou de um alvo existente) e no fluxo normal do
@@ -243,6 +246,14 @@ export function QuickCaptureForm({
     };
   }, []);
 
+  // Duplicidade de disciplina: match exato normalizado contra TODOS os
+  // rótulos conhecidos (pausados/arquivados incluídos). Selecionar a
+  // existente grava o nome canônico → igualdade exata libera o submit.
+  const disciplinaConflict = useMemo(
+    () => findDeckLabelConflicts(disciplina, deckLabelCandidates),
+    [disciplina, deckLabelCandidates],
+  );
+
   /* Derivar link e código do campo inteligente */
   const parseCodigoOuLink = useCallback(
     (raw: string): { codigo: string; link: string } => {
@@ -276,6 +287,19 @@ export function QuickCaptureForm({
       // Validações mínimas
       if (!disciplina.trim()) {
         setFeedback({ ok: false, msg: "Preencha a disciplina." });
+        return;
+      }
+      // Trava de duplicidade: texto que normaliza (acentos/caixa/espaços)
+      // para um rótulo existente sem ser o nome canônico dele — o aviso
+      // no seletor já orienta; isto cobre o submit ignorando o aviso
+      if (
+        disciplinaConflict.exact &&
+        disciplinaConflict.exact.nome !== disciplina.trim()
+      ) {
+        setFeedback({
+          ok: false,
+          msg: `Já existe a matéria/deck “${disciplinaConflict.exact.nome}” — use-a em vez de duplicar.`,
+        });
         return;
       }
       if (!aprendizado.trim()) {
@@ -402,7 +426,12 @@ export function QuickCaptureForm({
       variationMode,
       defaultIsExamTarget,
       defaultVariationMode,
+      disciplinaConflict,
+      isEditing,
+      initialData,
       addQuestao,
+      updateQuestao,
+      addMateria,
       parseCodigoOuLink,
       onSuccess,
     ],
@@ -514,12 +543,11 @@ export function QuickCaptureForm({
           options={BANCAS_SUGERIDAS}
           placeholder="FGV, Cebraspe…"
         />
-        <ComboboxSelect
+        <MateriaDeckSelect
           label="Disciplina *"
           required
           value={disciplina}
           onChange={setDisciplina}
-          options={materias.map((m) => m.nome)}
           placeholder="Português, RLM…"
         />
         <div>

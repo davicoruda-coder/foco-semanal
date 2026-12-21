@@ -22,48 +22,60 @@ import * as revisaoStore from "@/lib/revisao/revisao-store";
 import type { RevisaoStats } from "@/lib/revisao/revisao-store";
 import { calcularProximaRevisao } from "@/lib/revisao/spaced-repetition";
 import { filterDeckCards } from "@/lib/revisao/deck-utils";
+import { normalizeDeckLabel, type DeckLabelInfo } from "@/lib/revisao/label-utils";
 import { useApp } from "@/components/AppProvider";
 import { normalizeRotation } from "@/lib/utils";
 
 const LOCAL_STORAGE_KEY_HIDDEN_MATERIAS = "foco_revisao_materias_hidden_v1";
 
-function getHiddenMateriaNames(): Set<string> {
-  if (typeof window === "undefined") return new Set();
+// Nomes genéricos de contêiner de rodízio — não são rótulos de estudo
+// (mesma exclusão da listagem combinada de matérias, já normalizada)
+const GENERIC_ROTATION_PARENT_KEYS = new Set(["revisao", "ciclo", "rodizio"]);
+
+/**
+ * Nomes arquivados como foram guardados (caixa original nas entradas
+ * novas; entradas legadas ficam em minúsculas) — para exibir bem o
+ * aviso de duplicidade "Já existe: **Nome**".
+ */
+function getHiddenMateriaRawNames(): string[] {
+  if (typeof window === "undefined") return [];
   try {
     const raw = localStorage.getItem(LOCAL_STORAGE_KEY_HIDDEN_MATERIAS);
-    if (!raw) return new Set();
+    if (!raw) return [];
     const parsed = JSON.parse(raw);
-    return new Set(
-      Array.isArray(parsed)
-        ? parsed.map((s: string) => String(s).toLowerCase())
-        : [],
-    );
+    return Array.isArray(parsed)
+      ? parsed.map((s: unknown) => String(s)).filter(Boolean)
+      : [];
   } catch {
-    return new Set();
+    return [];
   }
+}
+
+function getHiddenMateriaNames(): Set<string> {
+  return new Set(getHiddenMateriaRawNames().map((s) => s.toLowerCase()));
 }
 
 function addHiddenMateriaName(nome: string) {
   if (typeof window === "undefined") return;
   try {
-    const hidden = getHiddenMateriaNames();
-    hidden.add(nome.toLowerCase());
-    localStorage.setItem(
-      LOCAL_STORAGE_KEY_HIDDEN_MATERIAS,
-      JSON.stringify(Array.from(hidden)),
-    );
+    // Guarda com a caixa original para exibir bem em avisos de duplicidade
+    const raw = getHiddenMateriaRawNames();
+    const lower = nome.toLowerCase();
+    if (!raw.some((r) => r.toLowerCase() === lower)) {
+      raw.push(nome);
+      localStorage.setItem(LOCAL_STORAGE_KEY_HIDDEN_MATERIAS, JSON.stringify(raw));
+    }
   } catch {}
 }
 
 function removeHiddenMateriaName(nome: string) {
   if (typeof window === "undefined") return;
   try {
-    const hidden = getHiddenMateriaNames();
-    hidden.delete(nome.toLowerCase());
-    localStorage.setItem(
-      LOCAL_STORAGE_KEY_HIDDEN_MATERIAS,
-      JSON.stringify(Array.from(hidden)),
+    const lower = nome.toLowerCase();
+    const updated = getHiddenMateriaRawNames().filter(
+      (r) => r.toLowerCase() !== lower,
     );
+    localStorage.setItem(LOCAL_STORAGE_KEY_HIDDEN_MATERIAS, JSON.stringify(updated));
   } catch {}
 }
 
@@ -136,6 +148,12 @@ type RevisaoContextValue = {
   materias: MateriaRevisao[];
   materiasLoading: boolean;
   addMateria: (nome: string) => Promise<MateriaRevisao | null>;
+  /**
+   * Todos os rótulos de matéria/deck conhecidos — inclui pausados e
+   * arquivados — para a checagem unificada de duplicidade
+   * (ver findDeckLabelConflicts em label-utils).
+   */
+  deckLabelCandidates: DeckLabelInfo[];
   /**
    * Renomeia um deck: atualiza a matéria (criando uma manual quando o deck
    * é sintético), a disciplina dos flashcards vinculados (regra do
@@ -337,6 +355,76 @@ export function RevisaoProvider({ children }: { children: ReactNode }) {
       (a?.nome || "").localeCompare(b?.nome || "", "pt-BR"),
     );
   }, [materias, appData?.subjects, questoes, allFlashcards, hiddenNames]);
+
+  /**
+   * Fonte única da checagem de duplicidade de rótulos (matéria/deck):
+   * matérias manuais + matérias/rodízios do sistema + disciplinas de
+   * questões/flashcards + nomes arquivados — com flags de pausado/
+   * arquivado. Diferente de `materias` (visível), inclui rótulos
+   * ocultos: nunca deixar recriar um deck existente, mesmo pausado ou
+   * já excluído. Chaves normalizadas (ver normalizeDeckLabel), com a
+   * caixa original preservada para exibir no aviso "Já existe: **X**".
+   */
+  const deckLabelCandidates = useMemo<DeckLabelInfo[]>(() => {
+    const map = new Map<string, DeckLabelInfo>();
+
+    const add = (rawNome: unknown) => {
+      const nome = typeof rawNome === "string" ? rawNome.trim() : "";
+      if (!nome) return;
+      const key = normalizeDeckLabel(nome);
+      if (!key || map.has(key)) return;
+      map.set(key, {
+        nome,
+        paused: pausedDecks.has(nome.toLowerCase()),
+        archived: hiddenNames.has(nome.toLowerCase()),
+      });
+    };
+
+    // 1. Matérias manuais salvas em Revisão
+    for (const m of materias || []) add(m?.nome);
+
+    // 2. Matérias e rodízios do sistema (FocoHub) — mesmas exclusões da
+    //    listagem combinada (nomes genéricos de contêiner de rodízio)
+    for (const s of appData?.subjects || []) {
+      const rot = normalizeRotation(s?.rotation);
+      if (rot && Array.isArray(rot.items) && rot.items.length > 0) {
+        for (const it of rot.items) add(it?.name);
+        const parentNome = typeof s?.name === "string" ? s.name.trim() : "";
+        if (
+          parentNome &&
+          !GENERIC_ROTATION_PARENT_KEYS.has(normalizeDeckLabel(parentNome))
+        ) {
+          add(parentNome);
+        }
+      } else {
+        add(s?.name);
+      }
+    }
+
+    // 3. Disciplinas de questões já registradas no caderno
+    for (const q of questoes || []) add(q?.disciplina);
+
+    // 4. Disciplinas de flashcards (IA/manual e de questões vinculadas)
+    for (const f of allFlashcards || []) {
+      add(f?.disciplina);
+      if (f?.questao) add(f.questao.disciplina);
+    }
+
+    // 5. Nomes arquivados (decks excluídos) — caixa original quando
+    //    disponível; entradas legadas ficam em minúsculas
+    for (const n of getHiddenMateriaRawNames()) add(n);
+
+    return Array.from(map.values()).sort((a, b) =>
+      a.nome.localeCompare(b.nome, "pt-BR"),
+    );
+  }, [
+    materias,
+    appData?.subjects,
+    questoes,
+    allFlashcards,
+    hiddenNames,
+    pausedDecks,
+  ]);
 
   /* ---- Boot: carregar perfil e decks pausados ---- */
   useEffect(() => {
@@ -977,6 +1065,7 @@ export function RevisaoProvider({ children }: { children: ReactNode }) {
       materias: combinedMaterias,
       materiasLoading,
       addMateria: handleAddMateria,
+      deckLabelCandidates,
       renameDeck: handleRenameDeck,
       reloadMaterias,
       stats,
@@ -1012,6 +1101,7 @@ export function RevisaoProvider({ children }: { children: ReactNode }) {
       togglePauseDeck,
       handleSetDeckPaused,
       combinedMaterias,
+      deckLabelCandidates,
       materiasLoading,
       handleAddMateria,
       handleRenameDeck,

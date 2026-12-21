@@ -18,6 +18,7 @@ import type {
 import { calcularProximaRevisao, type RespostaRevisao } from "./spaced-repetition";
 import { deleteFlashcardImagesByUrls } from "./image-upload";
 import { isAIVariationMode } from "./types";
+import { normalizeDeckLabel } from "./label-utils";
 
 /* ------------------------------------------------------------------ */
 /*  Helpers                                                            */
@@ -1207,8 +1208,10 @@ export async function addMateriaRevisao(
   if (!trimmed) return null;
 
   const current = await listMateriasRevisao();
+  // Duplicidade normalizada (acentos/caixa/espaços — ver label-utils):
+  // reaproveita a existente em vez de criar um rótulo quase igual
   const exists = current.find(
-    (m) => m.nome.toLowerCase() === trimmed.toLowerCase(),
+    (m) => normalizeDeckLabel(m.nome) === normalizeDeckLabel(trimmed),
   );
   if (exists) return exists;
 

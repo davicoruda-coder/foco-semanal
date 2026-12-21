@@ -14,6 +14,8 @@ import {
   Bot,
 } from "lucide-react";
 import { useRevisao } from "./RevisaoProvider";
+import { MateriaDeckSelect } from "./MateriaDeckSelect";
+import { findDeckLabelConflicts } from "@/lib/revisao/label-utils";
 import { FormattedRuleText } from "./FormattedRuleText";
 
 const MAX_GENERATIONS_PER_DAY = 15;
@@ -36,7 +38,8 @@ export function AIFlashcardGenerator({
   showHeader?: boolean;
 }) {
   const {
-    materias,
+    addMateria,
+    deckLabelCandidates,
     generateFlashcardsIA,
     aiGenerationsToday,
     aiGenerating,
@@ -46,12 +49,18 @@ export function AIFlashcardGenerator({
   /* State */
   const [texto, setTexto] = useState(initialText);
   const [disciplina, setDisciplina] = useState(initialDisciplina);
-  const [dropdownOpen, setDropdownOpen] = useState(false);
 
   useEffect(() => {
     if (initialText) setTexto(initialText);
     if (initialDisciplina) setDisciplina(initialDisciplina);
   }, [initialText, initialDisciplina]);
+
+  // Duplicidade da matéria destino: gerar em um nome quase igual (acento/
+  // caixa/espaços) criaria um deck irmão — exigir o nome canônico dela
+  const disciplinaConflict = useMemo(
+    () => findDeckLabelConflicts(disciplina, deckLabelCandidates),
+    [disciplina, deckLabelCandidates],
+  );
 
   // Preview state (after generation)
   type PreviewCard = { frente: string; verso: string; selected: boolean };
@@ -79,16 +88,24 @@ export function AIFlashcardGenerator({
     textLength <= MAX_TEXT_LENGTH &&
     disciplina.trim().length > 0;
 
-  /* Filtered matérias for dropdown */
-  const filteredMaterias = useMemo(() => {
-    const q = disciplina.trim().toLowerCase();
-    if (!q) return materias;
-    return materias.filter((m) => m.nome.toLowerCase().includes(q));
-  }, [materias, disciplina]);
-
   /* Generate */
   const handleGenerate = useCallback(async () => {
     if (!isValid || aiGenerating || !canGenerate) return;
+
+    // Trava de duplicidade: nome que normaliza (acentos/caixa/espaços)
+    // para um deck existente sem ser o canônico — o seletor avisa e
+    // oferece "Usar esta"; isto cobre o clique ignorando o aviso
+    if (
+      disciplinaConflict.exact &&
+      disciplinaConflict.exact.nome !== disciplina.trim()
+    ) {
+      setFeedback({
+        ok: false,
+        msg: `Já existe a matéria “${disciplinaConflict.exact.nome}” — selecione-a para gerar nela.`,
+      });
+      return;
+    }
+
     setFeedback(null);
     setSavedCount(null);
 
@@ -98,6 +115,11 @@ export function AIFlashcardGenerator({
       setFeedback({ ok: false, msg: result.error || "Erro desconhecido." });
       return;
     }
+
+    // Registra o rótulo escolhido (reaproveita existente na duplicidade
+    // normalizada) para o deck constar na listagem — inclusive quando o
+    // nome estava arquivado (reativado ao re-registrar)
+    void addMateria(disciplina.trim());
 
     // Show preview
     if (result.cards && result.cards.length > 0) {
@@ -115,7 +137,16 @@ export function AIFlashcardGenerator({
         msg: `✅ ${result.count ?? result.cards.length} flashcards gerados e salvos no deck de "${disciplina}"!`,
       });
     }
-  }, [isValid, aiGenerating, canGenerate, texto, disciplina, generateFlashcardsIA]);
+  }, [
+    isValid,
+    aiGenerating,
+    canGenerate,
+    texto,
+    disciplina,
+    disciplinaConflict,
+    addMateria,
+    generateFlashcardsIA,
+  ]);
 
   /* Reset for new generation */
   const handleReset = useCallback(() => {
@@ -245,46 +276,15 @@ export function AIFlashcardGenerator({
       {/* ---- Input Mode ---- */}
       {!showPreview && (
         <>
-          {/* Matéria selector */}
-          <div className="relative">
-            <label className="mb-1 block text-xs font-medium uppercase tracking-wider text-[color-mix(in_srgb,var(--ink)_55%,transparent)]">
-              Matéria *
-            </label>
-            <input
-              type="text"
-              value={disciplina}
-              onChange={(e) => {
-                setDisciplina(e.target.value);
-                setDropdownOpen(true);
-              }}
-              onFocus={() => setDropdownOpen(true)}
-              onBlur={() => setTimeout(() => setDropdownOpen(false), 200)}
-              placeholder="Selecione ou digite a matéria…"
-              className="w-full rounded-[var(--radius-btn)] border border-[var(--line)] bg-[var(--surface)] px-3 py-2.5 text-sm text-[var(--ink)] outline-none transition placeholder:text-[color-mix(in_srgb,var(--ink)_35%,transparent)] focus:border-[var(--signal)] focus:ring-2 focus:ring-[var(--signal-soft)]"
-            />
-            {dropdownOpen && filteredMaterias.length > 0 && (
-              <div className="absolute left-0 right-0 top-full z-50 mt-1 max-h-44 overflow-y-auto rounded-[var(--radius-tag)] border border-[var(--line)] bg-[var(--surface)] py-1 shadow-lg">
-                {filteredMaterias.map((m) => (
-                  <button
-                    key={m.id}
-                    type="button"
-                    onMouseDown={(e) => {
-                      e.preventDefault();
-                      setDisciplina(m.nome);
-                      setDropdownOpen(false);
-                    }}
-                    className={`flex w-full items-center px-3 py-2 text-left text-xs transition ${
-                      m.nome.toLowerCase() === disciplina.trim().toLowerCase()
-                        ? "bg-[color-mix(in_srgb,var(--signal)_12%,var(--surface))] font-medium text-[var(--signal)]"
-                        : "text-[var(--ink)] hover:bg-[var(--mist)]"
-                    }`}
-                  >
-                    {m.nome}
-                  </button>
-                ))}
-              </div>
-            )}
-          </div>
+          {/* Matéria destino: existente ou rótulo novo, com checagem de
+              duplicidade unificada do módulo (pausados/arquivados contam) */}
+          <MateriaDeckSelect
+            label="Matéria *"
+            required
+            value={disciplina}
+            onChange={setDisciplina}
+            placeholder="Selecione ou digite a matéria…"
+          />
 
           {/* Textarea */}
           <div>
