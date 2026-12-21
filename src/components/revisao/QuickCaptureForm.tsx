@@ -168,11 +168,17 @@ export function QuickCaptureForm({
   initialData,
   onCancel,
   onSwitchToAI,
+  defaultIsExamTarget = false,
+  defaultVariationMode = "none",
 }: {
   onSuccess?: () => void;
   initialData?: QuestaoCaderno;
   onCancel?: () => void;
   onSwitchToAI?: () => void;
+  /** Pré-marcagem de Questão-Alvo para novas capturas (aba Alvos). */
+  defaultIsExamTarget?: boolean;
+  /** Modo de variação inicial para novas capturas (ignorado em edição). */
+  defaultVariationMode?: AIVariationMode;
 }) {
   const { addQuestao, updateQuestao, materias, addMateria } = useRevisao();
   const isEditing = Boolean(initialData);
@@ -197,16 +203,25 @@ export function QuickCaptureForm({
   const [enunciado, setEnunciado] = useState(
     initialData?.enunciado_texto || "",
   );
+  // Aba Alvos abre o formulário expandido: o enunciado com alternativas é
+  // obrigatório para a questão-alvo ser jogável no modo Simulado
   const [expandido, setExpandido] = useState(
-    Boolean(initialData?.enunciado_texto || initialData?.link_video),
+    Boolean(initialData?.enunciado_texto || initialData?.link_video) ||
+      (!initialData && defaultIsExamTarget),
   );
 
   /* Questão-Alvo de prova + modo de variação por IA */
   const [isExamTarget, setIsExamTarget] = useState(
-    Boolean(initialData?.is_exam_target),
+    initialData
+      ? Boolean(initialData.is_exam_target)
+      : defaultIsExamTarget,
   );
   const [variationMode, setVariationMode] = useState<AIVariationMode>(
-    initialData?.ai_variation_mode || "none",
+    initialData
+      ? initialData.ai_variation_mode || "none"
+      : defaultIsExamTarget
+        ? defaultVariationMode
+        : "none",
   );
 
   const [saving, setSaving] = useState(false);
@@ -353,8 +368,12 @@ export function QuickCaptureForm({
           setResultado("erro");
           setCausa("teoria");
           setCriarFlashcard(false);
-          setIsExamTarget(false);
-          setVariationMode("none");
+          // Volta ao estado de entrada da modal (aba Alvos reabre marcada)
+          setIsExamTarget(defaultIsExamTarget);
+          setVariationMode(
+            defaultIsExamTarget ? defaultVariationMode : "none",
+          );
+          setExpandido(!initialData && defaultIsExamTarget);
           feedbackTimer.current = setTimeout(() => setFeedback(null), 4000);
           onSuccess?.();
         } else {
@@ -379,6 +398,8 @@ export function QuickCaptureForm({
       criarFlashcard,
       isExamTarget,
       variationMode,
+      defaultIsExamTarget,
+      defaultVariationMode,
       addQuestao,
       parseCodigoOuLink,
       onSuccess,

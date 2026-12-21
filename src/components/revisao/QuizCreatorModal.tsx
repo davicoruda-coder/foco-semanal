@@ -36,23 +36,31 @@ interface QuizCreatorModalProps {
   open: boolean;
   onClose: () => void;
   onQuizReady: (quiz: QuizSession) => void;
+  /**
+   * Pré-seleciona a origem em Base Interna (ex.: aba Alvos abre direto no
+   * modo "alvos"). O component pai deve remontar (key) ao trocar o valor.
+   */
+  initialBaseInternaMode?: "caderno" | "cards" | "alvos";
 }
 
 export function QuizCreatorModal({
   open,
   onClose,
   onQuizReady,
+  initialBaseInternaMode,
 }: QuizCreatorModalProps) {
   const { data } = useApp();
   const { questoes, allFlashcards, materias } = useRevisao();
 
-  const [sourceType, setSourceType] = useState<QuizSourceType>("texto");
+  const [sourceType, setSourceType] = useState<QuizSourceType>(
+    initialBaseInternaMode ? "base_interna" : "texto",
+  );
   const [selectedMateria, setSelectedMateria] = useState<string>("");
 
   // Base Interna
   const [baseInternaMode, setBaseInternaMode] = useState<
     "caderno" | "cards" | "alvos"
-  >("caderno");
+  >(initialBaseInternaMode ?? "caderno");
 
   // Texto
   const [texto, setTexto] = useState("");
@@ -677,49 +685,52 @@ export function QuizCreatorModal({
           </div>
         )}
 
-        {/* Formato e Quantidade */}
-        <div className="grid grid-cols-2 gap-3 pt-1 border-t border-[var(--line)]">
-          <div>
-            <label className="block text-xs font-semibold text-[color-mix(in_srgb,var(--ink)_75%,transparent)] mb-1">
-              Formato
-            </label>
-            <select
-              value={questionType}
-              onChange={(e) =>
-                setQuestionType(
-                  e.target.value as "todos" | "multipla_escolha" | "certo_errado",
-                )
-              }
-              className="w-full rounded-xl border border-[var(--line)] bg-[var(--surface)] px-2.5 py-1.5 text-xs font-medium text-[var(--ink)] outline-none focus:border-[var(--signal)]"
-            >
-              <option value="todos">Mista (Múltipla + C/E)</option>
-              <option value="multipla_escolha">Múltipla Escolha (4 opções)</option>
-              <option value="certo_errado">Certo ou Errado</option>
-            </select>
-          </div>
+        {/* Formato e Quantidade (não se aplica a Questões-Alvo: a sessão
+            monta localmente a partir do enunciado cadastrado, sem IA) */}
+        {!(sourceType === "base_interna" && baseInternaMode === "alvos") && (
+          <div className="grid grid-cols-2 gap-3 pt-1 border-t border-[var(--line)]">
+            <div>
+              <label className="block text-xs font-semibold text-[color-mix(in_srgb,var(--ink)_75%,transparent)] mb-1">
+                Formato
+              </label>
+              <select
+                value={questionType}
+                onChange={(e) =>
+                  setQuestionType(
+                    e.target.value as "todos" | "multipla_escolha" | "certo_errado",
+                  )
+                }
+                className="w-full rounded-xl border border-[var(--line)] bg-[var(--surface)] px-2.5 py-1.5 text-xs font-medium text-[var(--ink)] outline-none focus:border-[var(--signal)]"
+              >
+                <option value="todos">Mista (Múltipla + C/E)</option>
+                <option value="multipla_escolha">Múltipla Escolha (4 opções)</option>
+                <option value="certo_errado">Certo ou Errado</option>
+              </select>
+            </div>
 
-          <div>
-            <label className="block text-xs font-semibold text-[color-mix(in_srgb,var(--ink)_75%,transparent)] mb-1">
-              Quantidade
-            </label>
-            <div className="grid grid-cols-3 gap-1">
-              {[3, 5, 10].map((num) => (
-                <button
-                  key={num}
-                  type="button"
-                  onClick={() => setQuestionCount(num)}
-                  className={`rounded-lg py-1.5 text-xs font-semibold transition ${
-                    questionCount === num
-                      ? "bg-[var(--signal)] text-white shadow-2xs"
-                      : "border border-[var(--line)] bg-[var(--surface)] text-[var(--ink)] hover:bg-[color-mix(in_srgb,var(--ink)_5%,transparent)]"
-                  }`}
-                >
-                  {num}
-                </button>
-              ))}
+            <div>
+              <label className="block text-xs font-semibold text-[color-mix(in_srgb,var(--ink)_75%,transparent)] mb-1">
+                Quantidade
+              </label>
+              <div className="grid grid-cols-3 gap-1">
+                {[3, 5, 10].map((num) => (
+                  <button
+                    key={num}
+                    type="button"
+                    onClick={() => setQuestionCount(num)}
+                    className={`rounded-lg py-1.5 text-xs font-semibold transition ${
+                      questionCount === num
+                        ? "bg-[var(--signal)] text-white shadow-2xs"
+                        : "border border-[var(--line)] bg-[var(--surface)] text-[var(--ink)] hover:bg-[color-mix(in_srgb,var(--ink)_5%,transparent)]"
+                    }`}
+                  >
+                    {num}
+                  </button>
+                ))}
+              </div>
             </div>
           </div>
-        </div>
+        )}
 
         {errorMsg && (
           <p className="rounded-xl border border-rose-500/20 bg-rose-500/10 p-2.5 text-xs font-medium text-rose-600 dark:text-rose-400">

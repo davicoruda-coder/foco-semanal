@@ -97,11 +97,30 @@ function getCardContent(q: QuestaoCaderno) {
 export function CadernoList({
   onGenerateWithAI,
   onNewQuestao,
+  examTargetOnly = false,
 }: {
   onGenerateWithAI?: (texto: string, disciplina: string) => void;
   onNewQuestao?: () => void;
+  /** Modo aba "Alvos": lista apenas questões com is_exam_target = true. */
+  examTargetOnly?: boolean;
 } = {}) {
-  const { questoes, questoesLoading, deleteQuestao, allFlashcards, addFlashcardManual } = useRevisao();
+  const {
+    questoes: allQuestoes,
+    questoesLoading,
+    deleteQuestao,
+    allFlashcards,
+    addFlashcardManual,
+  } = useRevisao();
+
+  // Modo aba "Alvos": restringe a base antes de qualquer derivação (busca,
+  // filtros, contagens por disciplina) — mesmo estado, sem duplicação
+  const questoes = useMemo(
+    () =>
+      examTargetOnly
+        ? allQuestoes.filter((q) => q.is_exam_target === true)
+        : allQuestoes,
+    [allQuestoes, examTargetOnly],
+  );
   const [search, setSearch] = useState("");
   const [bancaFiltro, setBancaFiltro] = useState<string>("todas");
   const [disciplinaFiltro, setDisciplinaFiltro] = useState<string>("todas");

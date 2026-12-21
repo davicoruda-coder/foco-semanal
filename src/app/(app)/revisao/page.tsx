@@ -1,6 +1,6 @@
 "use client";
 
-import { useEffect, useState } from "react";
+import { useEffect, useMemo, useState } from "react";
 import Link from "next/link";
 import {
   BookMarked,
@@ -9,12 +9,14 @@ import {
   Layers,
   ListChecks,
   MessageCircleQuestion,
+  Target,
   X,
 } from "lucide-react";
 import { FlashcardsIcon } from "@/components/FlashcardsIcon";
 import { DialogFrame } from "@/components/DialogFrame";
 import { RevisaoProvider, useRevisao } from "@/components/revisao/RevisaoProvider";
 import { CadernoList } from "@/components/revisao/CadernoList";
+import { AlvosTabContent } from "@/components/revisao/AlvosTabContent";
 import { QuickCaptureForm } from "@/components/revisao/QuickCaptureForm";
 import { FlashcardDeckList } from "@/components/revisao/FlashcardDeckList";
 import { AIFlashcardGenerator } from "@/components/revisao/AIFlashcardGenerator";
@@ -24,21 +26,64 @@ import { QuizRunner } from "@/components/revisao/QuizRunner";
 import { QuizTabContent } from "@/components/revisao/QuizTabContent";
 import type { QuizSession } from "@/lib/revisao/quiz-types";
 
-type TabId = "caderno" | "flashcards" | "quiz" | "tira-duvidas";
+type TabId = "caderno" | "alvos" | "flashcards" | "quiz" | "tira-duvidas";
+
+/** Preset da modal de captura: Caderno (neutro) ou Alvo (pré-marcado). */
+type CapturePreset = "caderno" | "alvo";
 
 function RevisaoContent() {
-  const { reloadQuestoes, reloadFlashcards, flashcardsDoDia, moduloAtivo } =
-    useRevisao();
+  const {
+    questoes,
+    reloadQuestoes,
+    reloadFlashcards,
+    flashcardsDoDia,
+    moduloAtivo,
+  } = useRevisao();
   const [activeTab, setActiveTab] = useState<TabId>("caderno");
   const [showCaptureModal, setShowCaptureModal] = useState(false);
+  const [capturePreset, setCapturePreset] = useState<CapturePreset>("caderno");
   const [showAIModal, setShowAIModal] = useState(false);
   const [aiInitialData, setAiInitialData] = useState<{ text?: string; disciplina?: string }>({});
 
   const [showQuizModal, setShowQuizModal] = useState(false);
+  // Preset do criador de quiz: a aba Alvos abre pré-selecionado em
+  // Base Interna → Alvos (remount via key aplica a pré-seleção)
+  const [quizModalPreset, setQuizModalPreset] = useState<"default" | "alvos">(
+    "default",
+  );
   const [activeQuizSession, setActiveQuizSession] = useState<QuizSession | null>(null);
   // Força remount do QuizRunner ao refazer: sem isso, o estado interno
   // (respostas, retries de questão-alvo, variações aplicadas) persistia
   const [quizRunKey, setQuizRunKey] = useState(0);
+
+  // Contador discreto da aba Alvos: total de questões-alvo cadastradas
+  const alvosCount = useMemo(
+    () => questoes.filter((q) => q.is_exam_target === true).length,
+    [questoes],
+  );
+
+  // Abre a captura com os defaults do contexto de origem
+  const openCadernoCapture = () => {
+    setCapturePreset("caderno");
+    setShowCaptureModal(true);
+  };
+  const openAlvoCapture = () => {
+    setCapturePreset("alvo");
+    setShowCaptureModal(true);
+  };
+
+  // Handler único de início de sessão (Quiz IA e Treinar Alvos): sempre
+  // remonta o runner com estado limpo
+  const startQuizSession = (session: QuizSession) => {
+    setShowQuizModal(false);
+    setQuizRunKey((k) => k + 1);
+    setActiveQuizSession({
+      ...session,
+      userAnswers: {},
+      correctCount: 0,
+      completedAt: undefined,
+    });
+  };
 
   useEffect(() => {
     // Boot coordenado: as duas cargas terminam juntas, sem cascatas
@@ -95,7 +140,7 @@ function RevisaoContent() {
       {/* Navegação de Abas do Módulo - Abas Limpas com Linha Indicadora Ativa (Padrão Linear / Vercel) */}
       <nav
         aria-label="Abas de Fixação Ativa"
-        className="grid grid-cols-4 sm:flex sm:items-center gap-1 sm:gap-6 border-b border-[color-mix(in_srgb,var(--line)_70%,transparent)]"
+        className="grid grid-cols-5 sm:flex sm:items-center gap-1 sm:gap-4 lg:gap-6 border-b border-[color-mix(in_srgb,var(--line)_70%,transparent)]"
       >
         <button
           type="button"
@@ -157,6 +202,40 @@ function RevisaoContent() {
             </span>
           )}
           {activeTab === "flashcards" && (
+            <span className="absolute inset-x-0 -bottom-px h-[2.5px] rounded-full bg-[var(--signal)]" />
+          )}
+        </button>
+
+        <button
+          type="button"
+          onClick={() => setActiveTab("alvos")}
+          aria-label={`Alvos${alvosCount > 0 ? ` (${alvosCount} ${alvosCount === 1 ? "questão-alvo" : "questões-alvo"})` : ""}`}
+          className={`group relative flex flex-col sm:flex-row items-center justify-center gap-1 sm:gap-2 px-2 sm:px-1 py-2 sm:py-3 text-[11px] sm:text-sm font-semibold transition-colors ${
+            activeTab === "alvos"
+              ? "text-[var(--ink)]"
+              : "text-[color-mix(in_srgb,var(--ink)_55%,transparent)] hover:text-[var(--ink)]"
+          }`}
+        >
+          <Target
+            size={16}
+            className={`shrink-0 transition-colors ${
+              activeTab === "alvos"
+                ? "text-[var(--warn)]"
+                : "text-[color-mix(in_srgb,var(--ink)_45%,transparent)] group-hover:text-[var(--warn)]"
+            }`}
+          />
+          <span className="tracking-tight sm:tracking-normal whitespace-nowrap">
+            Alvos
+          </span>
+          {alvosCount > 0 && (
+            <span
+              className="hidden sm:inline-flex items-center justify-center rounded-full bg-[color-mix(in_srgb,var(--warn)_14%,transparent)] px-1.5 py-0.5 text-[10px] font-bold text-[var(--warn)] font-mono-num leading-none"
+              title={`${alvosCount} ${alvosCount === 1 ? "Questão-Alvo cadastrada" : "Questões-Alvo cadastradas"}`}
+            >
+              {alvosCount}
+            </span>
+          )}
+          {activeTab === "alvos" && (
             <span className="absolute inset-x-0 -bottom-px h-[2.5px] rounded-full bg-[var(--signal)]" />
           )}
         </button>
@@ -225,7 +304,21 @@ function RevisaoContent() {
       {/* Conteúdo da Aba Ativa */}
       {activeTab === "caderno" && (
         <CadernoList
-          onNewQuestao={() => setShowCaptureModal(true)}
+          onNewQuestao={openCadernoCapture}
+          onGenerateWithAI={(text, disciplina) => {
+            setAiInitialData({ text, disciplina });
+            setShowAIModal(true);
+          }}
+        />
+      )}
+      {activeTab === "alvos" && (
+        <AlvosTabContent
+          onNewAlvo={openAlvoCapture}
+          onOpenQuizCreator={() => {
+            setQuizModalPreset("alvos");
+            setShowQuizModal(true);
+          }}
+          onQuizReady={startQuizSession}
           onGenerateWithAI={(text, disciplina) => {
             setAiInitialData({ text, disciplina });
             setShowAIModal(true);
@@ -235,7 +328,10 @@ function RevisaoContent() {
       {activeTab === "flashcards" && <FlashcardDeckList />}
       {activeTab === "quiz" && (
         <QuizTabContent
-          onStartNewQuiz={() => setShowQuizModal(true)}
+          onStartNewQuiz={() => {
+            setQuizModalPreset("default");
+            setShowQuizModal(true);
+          }}
           onPlayQuiz={(session) => {
             setActiveQuizSession({
               ...session,
@@ -248,14 +344,16 @@ function RevisaoContent() {
       )}
       {activeTab === "tira-duvidas" && <TiraDuvidas />}
 
-      {/* Modal de Criação de Quiz Inteligente com IA */}
+      {/* Modal de Criação de Quiz Inteligente com IA — o key remonta com o
+          preset da aba de origem (Alvos abre pré-selecionado) */}
       <QuizCreatorModal
+        key={quizModalPreset}
         open={showQuizModal}
         onClose={() => setShowQuizModal(false)}
-        onQuizReady={(newQuiz) => {
-          setShowQuizModal(false);
-          setActiveQuizSession(newQuiz);
-        }}
+        onQuizReady={startQuizSession}
+        initialBaseInternaMode={
+          quizModalPreset === "alvos" ? "alvos" : undefined
+        }
       />
 
       {/* Modal de Captura Rápida com DialogFrame e Header Fixo */}
@@ -270,10 +368,14 @@ function RevisaoContent() {
           <div className="flex items-center justify-between border-b border-[var(--line)] bg-[var(--mist)]/40 px-4 sm:px-5 py-3 sm:py-3.5 shrink-0">
             <div className="min-w-0 pr-2">
               <h3 id="capture-modal-title" className="font-display text-sm sm:text-base font-bold text-[var(--ink)] truncate">
-                Anotar no Caderno
+                {capturePreset === "alvo"
+                  ? "Nova Questão-Alvo"
+                  : "Anotar no Caderno"}
               </h3>
               <p className="text-[11px] sm:text-xs text-[color-mix(in_srgb,var(--ink)_60%,transparent)] truncate">
-                Registre seu erro, chute ou dúvida e decida se quer criar flashcards
+                {capturePreset === "alvo"
+                  ? "Questão de prova com enunciado, alternativas e gabarito para o treino"
+                  : "Registre seu erro, chute ou dúvida e decida se quer criar flashcards"}
               </p>
             </div>
             <button
@@ -289,6 +391,12 @@ function RevisaoContent() {
           {/* Conteúdo com Scroll interno perfeito */}
           <div className="flex-1 overflow-y-auto p-4 sm:p-5 min-h-0">
             <QuickCaptureForm
+              // Preset Alvo: abre marcado como Questão-Alvo com variação
+              // "permutation" (troca livre para semantic/hybrid no formulário)
+              defaultIsExamTarget={capturePreset === "alvo"}
+              defaultVariationMode={
+                capturePreset === "alvo" ? "permutation" : "none"
+              }
               onSuccess={() => {
                 // Sem refetch: addQuestao/updateQuestao já atualizam o
                 // estado (e o deck do dia derivado) de forma otimista
