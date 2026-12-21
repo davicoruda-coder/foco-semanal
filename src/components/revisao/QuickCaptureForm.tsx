@@ -182,6 +182,10 @@ export function QuickCaptureForm({
 }) {
   const { addQuestao, updateQuestao, materias, addMateria } = useRevisao();
   const isEditing = Boolean(initialData);
+  // Fluxo da aba Alvos: nova captura pré-marcada como Questão-Alvo. Em
+  // edição (ficha do Caderno ou de um alvo existente) e no fluxo normal do
+  // Caderno de Erros, layout e textos permanecem exatamente como antes.
+  const isAlvosFlow = !isEditing && defaultIsExamTarget;
 
   /* State */
   const [codigoOuLink, setCodigoOuLink] = useState(
@@ -203,11 +207,10 @@ export function QuickCaptureForm({
   const [enunciado, setEnunciado] = useState(
     initialData?.enunciado_texto || "",
   );
-  // Aba Alvos abre o formulário expandido: o enunciado com alternativas é
-  // obrigatório para a questão-alvo ser jogável no modo Simulado
+  // No fluxo Alvos o enunciado vive no topo do formulário (fora da seção
+  // expansível), então ela só guarda o vídeo e pode nascer recolhida
   const [expandido, setExpandido] = useState(
-    Boolean(initialData?.enunciado_texto || initialData?.link_video) ||
-      (!initialData && defaultIsExamTarget),
+    Boolean(initialData?.enunciado_texto || initialData?.link_video),
   );
 
   /* Questão-Alvo de prova + modo de variação por IA */
@@ -373,7 +376,6 @@ export function QuickCaptureForm({
           setVariationMode(
             defaultIsExamTarget ? defaultVariationMode : "none",
           );
-          setExpandido(!initialData && defaultIsExamTarget);
           feedbackTimer.current = setTimeout(() => setFeedback(null), 4000);
           onSuccess?.();
         } else {
@@ -410,14 +412,48 @@ export function QuickCaptureForm({
   /*  Render                                                           */
   /* ---------------------------------------------------------------- */
 
+  // Bloco de enunciado: no fluxo Alvos fica fixo no topo (colar a questão é
+  // o primeiro passo); no fluxo Caderno permanece dentro de "Mais campos"
+  const enunciadoField = (
+    <div>
+      <label className="mb-1 block text-xs font-medium uppercase tracking-wider text-[color-mix(in_srgb,var(--ink)_55%,transparent)]">
+        {isAlvosFlow ? "Enunciado da Questão" : "Texto / Enunciado da Questão"}
+      </label>
+      <textarea
+        value={enunciado}
+        onChange={(e) => setEnunciado(e.target.value)}
+        placeholder={
+          isAlvosFlow
+            ? "Cole a questão completa: enunciado, alternativas (A–D) e gabarito…"
+            : "Cole o enunciado aqui (opcional)…"
+        }
+        rows={isAlvosFlow ? 6 : 4}
+        maxLength={5000}
+        className={`w-full ${isAlvosFlow ? "resize-y" : "resize-none"} rounded-[var(--radius-btn)] border border-[var(--line)] bg-[var(--surface)] px-3 py-2.5 text-sm text-[var(--ink)] outline-none transition placeholder:text-[color-mix(in_srgb,var(--ink)_35%,transparent)] focus:border-[var(--signal)] focus:ring-2 focus:ring-[var(--signal-soft)]`}
+      />
+      {isAlvosFlow && (
+        <p className="mt-1 text-[10px] leading-relaxed text-[color-mix(in_srgb,var(--ink)_50%,transparent)]">
+          O enunciado com alternativas e gabarito é necessário para o
+          embaralhamento e as variações no treino — sem ele, a questão não
+          entra no modo Simulado.
+        </p>
+      )}
+      <p className="mt-0.5 text-right text-[10px] text-[color-mix(in_srgb,var(--ink)_35%,transparent)]">
+        {enunciado.length}/5000
+      </p>
+    </div>
+  );
+
   return (
     <form
       ref={formRef}
       onSubmit={handleSubmit}
       className="space-y-4"
     >
-      {/* Atalho para Gerar com IA se não estiver em modo edição */}
-      {!isEditing && onSwitchToAI && (
+      {/* Atalho para Gerar com IA: só no fluxo do Caderno (na aba Alvos o
+          foco é a questão de prova; o gerador segue acessível pelo checkbox
+          de flashcard inteligente aqui embaixo) */}
+      {!isEditing && !isAlvosFlow && onSwitchToAI && (
         <div className="flex items-center justify-between rounded-lg bg-purple-500/10 border border-purple-500/20 p-2.5 text-xs text-purple-600 dark:text-purple-400">
           <div className="flex items-center gap-1.5 font-medium">
             <Bot size={14} className="shrink-0" />
@@ -449,6 +485,10 @@ export function QuickCaptureForm({
           {feedback.msg}
         </div>
       )}
+
+      {/* Fluxo Alvos: enunciado no topo — antes de Banca, Resultado, Causa
+          e Regra Aprendida, para colar a questão sem rolar até o final */}
+      {isAlvosFlow && enunciadoField}
 
       {/* Link ou Código */}
       <div>
@@ -634,20 +674,27 @@ export function QuickCaptureForm({
               )}
             </div>
             <p className="text-[10px] leading-relaxed text-[color-mix(in_srgb,var(--ink)_50%,transparent)]">
-              Para a variação funcionar, cole o enunciado com as alternativas em “Mais campos”. Embaralhar é 100% local; os modos com IA usam sua cota diária.
+              {isAlvosFlow
+                ? "Para a variação funcionar, cole o enunciado com as alternativas e o gabarito no campo “Enunciado da Questão” no topo. Embaralhar é 100% local; os modos com IA usam sua cota diária."
+                : "Para a variação funcionar, cole o enunciado com as alternativas em “Mais campos”. Embaralhar é 100% local; os modos com IA usam sua cota diária."}
             </p>
           </div>
         )}
       </div>
 
-      {/* Campos Opcionais Expansíveis */}
+      {/* Campos Opcionais Expansíveis (no fluxo Alvos só resta o vídeo —
+          o enunciado já está fixo no topo) */}
       <button
         type="button"
         onClick={() => setExpandido(!expandido)}
         className="flex items-center gap-1 text-xs font-medium text-[var(--signal)] hover:underline"
       >
         {expandido ? <ChevronUp size={14} /> : <ChevronDown size={14} />}
-        {expandido ? "Menos campos" : "Mais campos (vídeo, enunciado)"}
+        {expandido
+          ? "Menos campos"
+          : isAlvosFlow
+            ? "Mais campos (vídeo de resolução)"
+            : "Mais campos (vídeo, enunciado)"}
       </button>
 
       {expandido && (
@@ -665,22 +712,7 @@ export function QuickCaptureForm({
               className="w-full rounded-[var(--radius-btn)] border border-[var(--line)] bg-[var(--surface)] px-3 py-2.5 text-sm text-[var(--ink)] outline-none transition placeholder:text-[color-mix(in_srgb,var(--ink)_35%,transparent)] focus:border-[var(--signal)] focus:ring-2 focus:ring-[var(--signal-soft)]"
             />
           </div>
-          <div>
-            <label className="mb-1 block text-xs font-medium uppercase tracking-wider text-[color-mix(in_srgb,var(--ink)_55%,transparent)]">
-              Texto / Enunciado da Questão
-            </label>
-            <textarea
-              value={enunciado}
-              onChange={(e) => setEnunciado(e.target.value)}
-              placeholder="Cole o enunciado aqui (opcional)…"
-              rows={4}
-              maxLength={5000}
-              className="w-full resize-none rounded-[var(--radius-btn)] border border-[var(--line)] bg-[var(--surface)] px-3 py-2.5 text-sm text-[var(--ink)] outline-none transition placeholder:text-[color-mix(in_srgb,var(--ink)_35%,transparent)] focus:border-[var(--signal)] focus:ring-2 focus:ring-[var(--signal-soft)]"
-            />
-            <p className="mt-0.5 text-right text-[10px] text-[color-mix(in_srgb,var(--ink)_35%,transparent)]">
-              {enunciado.length}/5000
-            </p>
-          </div>
+          {!isAlvosFlow && enunciadoField}
         </div>
       )}
 
@@ -751,7 +783,9 @@ export function QuickCaptureForm({
               ? "Salvar Alterações"
               : criarFlashcard
                 ? "Salvar + Gerar com IA"
-                : "Salvar no Caderno"}
+                : isAlvosFlow
+                  ? "Salvar Questão-Alvo"
+                  : "Salvar no Caderno"}
         </button>
       </div>
     </form>
