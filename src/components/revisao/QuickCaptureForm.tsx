@@ -7,12 +7,15 @@ import {
   CheckCircle,
   ChevronDown,
   ChevronUp,
+  ImagePlus,
   Link2,
   Loader2,
   Plus,
+  ScanText,
   Sparkles,
   Target,
   Video,
+  X,
 } from "lucide-react";
 import {
   AI_VARIATION_MODE_LABEL,
@@ -28,8 +31,15 @@ import {
 import { useRevisao } from "./RevisaoProvider";
 import { MateriaDeckSelect } from "./MateriaDeckSelect";
 import { findDeckLabelConflicts } from "@/lib/revisao/label-utils";
+import { compressImage } from "@/lib/revisao/image-upload";
 
 const URL_REGEX = /^https?:\/\/.+/i;
+
+/* Importar de print (IA) — limites/formatos espelham a validação do server */
+const PRINT_MAX_BYTES = 4 * 1024 * 1024;
+const PRINT_ACCEPTED_TYPES = ["image/png", "image/jpeg", "image/webp"];
+/** Mesmo teto do campo de enunciado (maxLength do textarea). */
+const ENUNCIADO_FIELD_MAX = 5000;
 
 /* ------------------------------------------------------------------ */
 /*  Custom Combobox Select (elimina flickering gráfico do datalist)    */
@@ -237,6 +247,16 @@ export function QuickCaptureForm({
     msg: string;
   } | null>(null);
 
+  /* Importar de print (IA) — fluxo Alvos: imagem anexada, extração
+     em andamento e avisos específicos do bloco (isolados do feedback
+     de salvamento para não poluírem a área geral do modal) */
+  const [printImagem, setPrintImagem] = useState("");
+  const [printExtraindo, setPrintExtraindo] = useState(false);
+  const [printErro, setPrintErro] = useState("");
+  const [printAviso, setPrintAviso] = useState("");
+  const [printPreenchido, setPrintPreenchido] = useState(false);
+  const printInputRef = useRef<HTMLInputElement>(null);
+
   const formRef = useRef<HTMLFormElement>(null);
   const feedbackTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
 
@@ -278,11 +298,153 @@ export function QuickCaptureForm({
     [],
   );
 
+  /* ---------------------------------------------------------------- */
+  /*  Importar de print (IA) — extração e aplicação nos campos        */
+  /* ---------------------------------------------------------------- */
+
+  /**
+   * Envia o print (dataUrl comprimido) para /api/revisao/extrair-questao-print
+   * e aplica o resultado: enunciado com alternativas + linha "Gabarito: X"
+   * (formato reconhecido pelo parser de Questões-Alvo, ver
+   * parseQuestaoTexto) e assunto somente se o campo estiver vazio.
+   * Regra Aprendida nunca é tocada — a reflexão é do aluno.
+   */
+  const aplicarExtracaoPrint = useCallback(
+    async (dataUrl: string) => {
+      setPrintExtraindo(true);
+      setPrintErro("");
+      setPrintAviso("");
+      try {
+        const res = await fetch("/api/revisao/extrair-questao-print", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ imagem: dataUrl }),
+        });
+        const data = (await res.json().catch(() => null)) as {
+          ok?: boolean;
+          error?: string;
+          questao?: {
+            enunciado?: string;
+            gabarito_sugerido?: string | null;
+            assunto_sugerido?: string | null;
+            observacao?: string | null;
+          };
+        } | null;
+
+        if (!res.ok || !data?.ok || !data.questao?.enunciado?.trim()) {
+          setPrintErro(
+            data?.error ||
+              "Não foi possível ler a questão do print. Tente novamente.",
+          );
+          return;
+        }
+
+        const enunciadoExtraido = data.questao.enunciado.trim();
+        const gabarito = data.questao.gabarito_sugerido ?? null;
+        const assuntoSugerido = data.questao.assunto_sugerido ?? null;
+        const observacao = data.questao.observacao ?? null;
+
+        // Gabarito vai ao final do texto: "Gabarito: B" fecha a questão
+        // para o parser (o corte preserva a linha dentro do maxLength)
+        const linhaGabarito = gabarito ? `\n\nGabarito: ${gabarito}` : "";
+        const textoFinal = linhaGabarito
+          ? `${enunciadoExtraido.slice(0, ENUNCIADO_FIELD_MAX - linhaGabarito.length)}${linhaGabarito}`
+          : enunciadoExtraido.slice(0, ENUNCIADO_FIELD_MAX);
+
+        if (textoFinal) setEnunciado(textoFinal);
+        // Assunto só preenche quando vazio — não sobrescreve digitação
+        if (!assunto.trim() && assuntoSugerido) setAssunto(assuntoSugerido);
+
+        setPrintAviso(observacao || "");
+        setPrintPreenchido(true);
+      } catch {
+        setPrintErro(
+          "Falha de conexão ao ler o print. Verifique sua internet e tente novamente.",
+        );
+      } finally {
+        setPrintExtraindo(false);
+      }
+    },
+    [assunto],
+  );
+
+  /** Valida formato/tamanho, comprime localmente e dispara a extração. */
+  const processarPrint = useCallback(
+    async (file: File) => {
+      if (!isAlvosFlow || printExtraindo) return;
+      if (!PRINT_ACCEPTED_TYPES.includes(file.type)) {
+        setPrintErro(
+          "Formato não suportado — envie o print em PNG, JPG ou WEBP.",
+        );
+        return;
+      }
+      if (file.size > PRINT_MAX_BYTES) {
+        setPrintErro(
+          "A imagem é muito grande (máx. 4MB). Recorte o print ou envie uma imagem menor.",
+        );
+        return;
+      }
+      // Não apaga texto digitado sem confirmação explícita
+      if (
+        enunciado.trim() &&
+        !window.confirm(
+          "O campo “Enunciado da Questão” já possui texto. Substituir pelo conteúdo extraído do print?",
+        )
+      ) {
+        return;
+      }
+      setPrintErro("");
+      setPrintAviso("");
+      setPrintPreenchido(false);
+      try {
+        // Compressão local (WebP ≤1200px): preview leve e payload enxuto
+        const compressed = await compressImage(file);
+        setPrintImagem(compressed.dataUrl);
+        await aplicarExtracaoPrint(compressed.dataUrl);
+      } catch {
+        setPrintImagem("");
+        setPrintErro("Não foi possível ler a imagem. Tente outro print.");
+      }
+    },
+    [isAlvosFlow, printExtraindo, enunciado, aplicarExtracaoPrint],
+  );
+
+  // Ctrl+V com o modal aberto (fluxo Alvos): print no clipboard vai direto
+  // para a extração; colar texto comum segue funcionando normalmente.
+  useEffect(() => {
+    if (!isAlvosFlow) return;
+    const handleDocumentPaste = (e: ClipboardEvent) => {
+      if (printExtraindo) return;
+      const items = e.clipboardData?.items;
+      if (!items) return;
+      for (const item of Array.from(items)) {
+        if (item.type.startsWith("image/")) {
+          const file = item.getAsFile();
+          if (file) {
+            e.preventDefault();
+            void processarPrint(file);
+          }
+          return;
+        }
+      }
+    };
+    document.addEventListener("paste", handleDocumentPaste);
+    return () => document.removeEventListener("paste", handleDocumentPaste);
+  }, [isAlvosFlow, printExtraindo, processarPrint]);
+
   /* Submit */
   const handleSubmit = useCallback(
     async (e: React.FormEvent) => {
       e.preventDefault();
       if (saving) return;
+      // Extração de print em andamento: não salvar questão incompleta
+      if (isAlvosFlow && printExtraindo) {
+        setFeedback({
+          ok: false,
+          msg: "Aguarde a leitura do print terminar antes de salvar.",
+        });
+        return;
+      }
 
       // Validações mínimas
       if (!disciplina.trim()) {
@@ -392,6 +554,11 @@ export function QuickCaptureForm({
           setLinkVideo("");
           setEnunciado("");
           setExpandido(false);
+          // Limpa também o print importado (estado do bloco de extração)
+          setPrintImagem("");
+          setPrintErro("");
+          setPrintAviso("");
+          setPrintPreenchido(false);
           setResultado("erro");
           setCausa("teoria");
           setCriarFlashcard(false);
@@ -428,6 +595,8 @@ export function QuickCaptureForm({
       defaultVariationMode,
       disciplinaConflict,
       isEditing,
+      isAlvosFlow,
+      printExtraindo,
       initialData,
       addQuestao,
       updateQuestao,
@@ -441,10 +610,141 @@ export function QuickCaptureForm({
   /*  Render                                                           */
   /* ---------------------------------------------------------------- */
 
+  // Bloco "Importar de print (IA)": só no fluxo Alvos. Upload, Ctrl+V e
+  // drag&drop disparam a extração server-side; o texto lido preenche o
+  // campo abaixo para revisão/edição livre antes de salvar.
+  const importPrintBlock = isAlvosFlow ? (
+    <div className="mb-3 rounded-[var(--radius-btn)] border border-[color-mix(in_srgb,var(--signal)_30%,var(--line))] bg-[color-mix(in_srgb,var(--signal)_5%,var(--surface))] p-2.5">
+      <div className="flex items-center justify-between gap-2">
+        <span className="flex items-center gap-1.5 text-xs font-semibold text-[var(--ink)]">
+          <ScanText size={14} className="shrink-0 text-[var(--signal)]" />
+          Importar de print (IA)
+        </span>
+        <span className="shrink-0 text-[10px] text-[color-mix(in_srgb,var(--ink)_45%,transparent)]">
+          PNG, JPG, WEBP · até 4MB
+        </span>
+      </div>
+
+      {printImagem ? (
+        <div className="mt-2 flex items-center gap-3">
+          <img
+            src={printImagem}
+            alt="Print da questão anexado"
+            className="max-h-20 max-w-[140px] shrink-0 rounded-lg border border-[var(--line)] bg-white object-contain dark:bg-black/30"
+          />
+          <div className="min-w-0 flex-1">
+            {printExtraindo ? (
+              <p className="flex items-center gap-1.5 text-xs font-medium text-[var(--signal)]">
+                <Loader2 size={13} className="animate-spin shrink-0" />
+                Lendo questão do print…
+              </p>
+            ) : printErro ? (
+              <>
+                <p className="text-xs leading-relaxed text-[var(--warn)]">
+                  {printErro}
+                </p>
+                <button
+                  type="button"
+                  onClick={() => void aplicarExtracaoPrint(printImagem)}
+                  className="mt-1 inline-flex items-center gap-1 text-[11px] font-semibold text-[var(--signal)] hover:underline"
+                >
+                  Tentar novamente
+                </button>
+              </>
+            ) : printPreenchido ? (
+              <p className="text-xs leading-relaxed text-[color-mix(in_srgb,var(--ok)_85%,var(--ink))]">
+                ✓ Questão lida do print — revise e ajuste o texto abaixo antes
+                de salvar.
+              </p>
+            ) : null}
+            {printAviso && !printExtraindo && !printErro && (
+              <p className="mt-0.5 text-[11px] leading-relaxed text-[var(--warn)]">
+                Obs.: {printAviso}
+              </p>
+            )}
+          </div>
+          <div className="flex shrink-0 flex-col gap-1">
+            <button
+              type="button"
+              onClick={() => printInputRef.current?.click()}
+              disabled={printExtraindo}
+              className="inline-flex items-center gap-1 rounded-[var(--radius-btn)] border border-[var(--line)] bg-[var(--surface)] px-2.5 py-1.5 text-[11px] font-semibold text-[var(--ink)] transition hover:bg-[var(--mist)] disabled:opacity-40"
+            >
+              <ImagePlus size={12} /> Trocar
+            </button>
+            <button
+              type="button"
+              onClick={() => {
+                setPrintImagem("");
+                setPrintErro("");
+                setPrintAviso("");
+                setPrintPreenchido(false);
+              }}
+              disabled={printExtraindo}
+              className="inline-flex items-center gap-1 rounded-[var(--radius-btn)] border border-[var(--line)] bg-[var(--surface)] px-2.5 py-1.5 text-[11px] font-semibold text-[var(--warn)] transition hover:bg-[var(--warn-soft)] disabled:opacity-40"
+            >
+              <X size={12} /> Remover
+            </button>
+          </div>
+        </div>
+      ) : (
+        <div
+          className="mt-2 flex flex-wrap items-center gap-x-2 gap-y-1.5"
+          onDrop={(e) => {
+            e.preventDefault();
+            const file = e.dataTransfer?.files?.[0];
+            if (file && !printExtraindo) void processarPrint(file);
+          }}
+          onDragOver={(e) => e.preventDefault()}
+        >
+          <button
+            type="button"
+            onClick={() => printInputRef.current?.click()}
+            disabled={printExtraindo}
+            className="inline-flex items-center gap-1.5 rounded-[var(--radius-btn)] border border-[color-mix(in_srgb,var(--signal)_35%,var(--line))] bg-[var(--surface)] px-3 py-1.5 text-xs font-semibold text-[var(--signal)] transition hover:bg-[var(--signal-soft)] disabled:opacity-40"
+          >
+            <ImagePlus size={13} />
+            Enviar imagem
+          </button>
+          <span className="text-[11px] leading-relaxed text-[color-mix(in_srgb,var(--ink)_50%,transparent)]">
+            ou cole um print com{" "}
+            <kbd className="rounded border border-[var(--line)] bg-[var(--surface)] px-1 py-0.5 text-[10px] font-semibold">
+              Ctrl
+            </kbd>
+            {" + "}
+            <kbd className="rounded border border-[var(--line)] bg-[var(--surface)] px-1 py-0.5 text-[10px] font-semibold">
+              V
+            </kbd>
+          </span>
+          {printErro && (
+            <p className="w-full text-xs leading-relaxed text-[var(--warn)]">
+              {printErro}
+            </p>
+          )}
+        </div>
+      )}
+
+      <input
+        ref={printInputRef}
+        type="file"
+        accept="image/png,image/jpeg,image/webp"
+        className="hidden"
+        tabIndex={-1}
+        onChange={(e) => {
+          const file = e.target.files?.[0];
+          if (file) void processarPrint(file);
+          // Reset para permitir escolher o mesmo arquivo novamente
+          e.target.value = "";
+        }}
+      />
+    </div>
+  ) : null;
+
   // Bloco de enunciado: no fluxo Alvos fica fixo no topo (colar a questão é
   // o primeiro passo); no fluxo Caderno permanece dentro de "Mais campos"
   const enunciadoField = (
     <div>
+      {importPrintBlock}
       <label className="mb-1 block text-xs font-medium uppercase tracking-wider text-[color-mix(in_srgb,var(--ink)_55%,transparent)]">
         {isAlvosFlow ? "Enunciado da Questão" : "Texto / Enunciado da Questão"}
       </label>
@@ -791,7 +1091,7 @@ export function QuickCaptureForm({
         )}
         <button
           type="submit"
-          disabled={saving}
+          disabled={saving || (isAlvosFlow && printExtraindo)}
           className="flex-1 flex items-center justify-center gap-2 rounded-[var(--radius-btn)] bg-[var(--signal)] px-4 py-3 text-sm font-semibold text-white shadow-sm transition hover:brightness-110 active:scale-[0.98] disabled:opacity-60 cursor-pointer"
         >
           {saving ? (
