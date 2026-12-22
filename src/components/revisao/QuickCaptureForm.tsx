@@ -12,6 +12,7 @@ import {
   Loader2,
   Plus,
   ScanText,
+  ShieldCheck,
   Sparkles,
   Target,
   Video,
@@ -32,6 +33,7 @@ import { useRevisao } from "./RevisaoProvider";
 import { MateriaDeckSelect } from "./MateriaDeckSelect";
 import { findDeckLabelConflicts } from "@/lib/revisao/label-utils";
 import { compressImage } from "@/lib/revisao/image-upload";
+import { FormattedRuleText } from "./FormattedRuleText";
 
 const URL_REGEX = /^https?:\/\/.+/i;
 
@@ -257,6 +259,24 @@ export function QuickCaptureForm({
   const [printPreenchido, setPrintPreenchido] = useState(false);
   const printInputRef = useRef<HTMLInputElement>(null);
 
+  /* Conferir gabarito (IA) — fluxo Alvos: segunda opinião sob demanda
+     (nunca automática). Aviso compacto isolado abaixo do enunciado. */
+  const [conferindoGabarito, setConferindoGabarito] = useState(false);
+  const [conferencia, setConferencia] = useState<{
+    /** Letra correta segundo a IA (A–E; "C"/"E" para certo/errado). */
+    gabarito_ia: string | null;
+    /** Compara com o gabarito atual do texto; null sem comparação possível. */
+    confere: boolean | null;
+    /** Letra do gabarito atual parseada do texto, se houver. */
+    gabarito_atual: string | null;
+    /** Justificativa curta da IA (LaTeX $...$ permitido). */
+    explicacao: string;
+    /** Erro amigável do fluxo de conferência (substitui o resultado). */
+    erro?: string;
+    /** true após "Aplicar gabarito X" — feedback no próprio aviso. */
+    aplicado?: boolean;
+  } | null>(null);
+
   const formRef = useRef<HTMLFormElement>(null);
   const feedbackTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
 
@@ -357,6 +377,8 @@ export function QuickCaptureForm({
 
         setPrintAviso(observacao || "");
         setPrintPreenchido(true);
+        // Extração substituiu a questão: conferência anterior perdeu validade
+        setConferencia(null);
       } catch {
         setPrintErro(
           "Falha de conexão ao ler o print. Verifique sua internet e tente novamente.",
@@ -431,6 +453,92 @@ export function QuickCaptureForm({
     document.addEventListener("paste", handleDocumentPaste);
     return () => document.removeEventListener("paste", handleDocumentPaste);
   }, [isAlvosFlow, printExtraindo, processarPrint]);
+
+  /* ---------------------------------------------------------------- */
+  /*  Conferir gabarito (IA) — segunda opinião sob demanda              */
+  /* ---------------------------------------------------------------- */
+
+  /** Pede à IA para resolver a questão atual e conferir o gabarito. */
+  const conferirGabarito = useCallback(async () => {
+    const texto = enunciado.trim();
+    if (!texto || conferindoGabarito || printExtraindo || saving) return;
+    setConferindoGabarito(true);
+    try {
+      const res = await fetch("/api/revisao/conferir-gabarito", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ enunciado: texto }),
+      });
+      const data = (await res.json().catch(() => null)) as {
+        ok?: boolean;
+        error?: string;
+        conferencia?: {
+          gabarito_ia?: string | null;
+          confere?: boolean | null;
+          gabarito_atual?: string | null;
+          explicacao?: string;
+        };
+      } | null;
+
+      if (!res.ok || !data?.ok || !data.conferencia) {
+        setConferencia({
+          gabarito_ia: null,
+          confere: null,
+          gabarito_atual: null,
+          explicacao: "",
+          erro:
+            data?.error || "Falha ao conferir o gabarito. Tente novamente.",
+        });
+        return;
+      }
+
+      setConferencia({
+        gabarito_ia: data.conferencia.gabarito_ia ?? null,
+        confere: data.conferencia.confere ?? null,
+        gabarito_atual: data.conferencia.gabarito_atual ?? null,
+        explicacao: (data.conferencia.explicacao ?? "").trim(),
+      });
+    } catch {
+      setConferencia({
+        gabarito_ia: null,
+        confere: null,
+        gabarito_atual: null,
+        explicacao: "",
+        erro: "Falha de conexão ao conferir o gabarito. Tente novamente.",
+      });
+    } finally {
+      setConferindoGabarito(false);
+    }
+  }, [enunciado, conferindoGabarito, printExtraindo, saving]);
+
+  /**
+   * Aplica a letra sugerida pela IA na linha "Gabarito: X" do enunciado —
+   * substitui a linha existente (Gabarito/Resposta: letra) mantendo a
+   * posição, ou anexa ao final quando não há linha. O controle final é
+   * do usuário; Regra Aprendida não é tocada.
+   */
+  const aplicarGabarito = useCallback((letra: string) => {
+    const letraLimpa = letra.trim().toUpperCase();
+    if (!/^[A-E]$/.test(letraLimpa)) return;
+    const linha = `Gabarito: ${letraLimpa}`;
+    setEnunciado((prev) => {
+      const texto = prev.replace(/\r\n?/g, "\n");
+      // Linha existente: "Gabarito: B", "Resposta: C", "**Gabarito** B"…
+      const reLinha =
+        /(^|\n)[ \t]*(?:\*\*|__)?[ \t]*(?:gabarito|resposta)[ \t]*[:\-]?[ \t]*[A-Ea-e](?![a-zA-Z])[^\n]*/i;
+      if (reLinha.test(texto)) {
+        return texto.replace(reLinha, (_m, p1: string) => `${p1}${linha}`);
+      }
+      // Sem linha ainda: anexa ao final respeitando o maxLength do campo
+      const base = texto.trimEnd();
+      return `${base}\n\n${linha}`.slice(0, ENUNCIADO_FIELD_MAX);
+    });
+    setConferencia((prev) =>
+      prev
+        ? { ...prev, aplicado: true, confere: true, gabarito_atual: letraLimpa }
+        : prev,
+    );
+  }, []);
 
   /* Submit */
   const handleSubmit = useCallback(
@@ -559,6 +667,9 @@ export function QuickCaptureForm({
           setPrintErro("");
           setPrintAviso("");
           setPrintPreenchido(false);
+          // E a conferência de gabarito pendente
+          setConferencia(null);
+          setConferindoGabarito(false);
           setResultado("erro");
           setCausa("teoria");
           setCriarFlashcard(false);
@@ -740,6 +851,16 @@ export function QuickCaptureForm({
     </div>
   ) : null;
 
+  // Conferência de gabarito (IA) — derivados para o aviso compacto
+  const conferenciaLetra = conferencia?.gabarito_ia ?? null;
+  const mostrarAplicarGabarito = Boolean(
+    conferencia &&
+      !conferencia.erro &&
+      !conferencia.aplicado &&
+      conferencia.gabarito_ia &&
+      (conferencia.confere === false || conferencia.confere === null),
+  );
+
   // Bloco de enunciado: no fluxo Alvos fica fixo no topo (colar a questão é
   // o primeiro passo); no fluxo Caderno permanece dentro de "Mais campos"
   const enunciadoField = (
@@ -750,7 +871,11 @@ export function QuickCaptureForm({
       </label>
       <textarea
         value={enunciado}
-        onChange={(e) => setEnunciado(e.target.value)}
+        onChange={(e) => {
+          setEnunciado(e.target.value);
+          // Edição manual invalida a conferência de gabarito anterior
+          if (conferencia) setConferencia(null);
+        }}
         placeholder={
           isAlvosFlow
             ? "Cole a questão completa: enunciado, alternativas (A–D) e gabarito…"
@@ -767,9 +892,93 @@ export function QuickCaptureForm({
           entra no modo Simulado.
         </p>
       )}
-      <p className="mt-0.5 text-right text-[10px] text-[color-mix(in_srgb,var(--ink)_35%,transparent)]">
-        {enunciado.length}/5000
-      </p>
+      {isAlvosFlow ? (
+        <div className="mt-1 flex flex-wrap items-center justify-between gap-2">
+          {/* Conferir gabarito (IA): discreto, sob demanda e nunca automático */}
+          <button
+            type="button"
+            onClick={() => void conferirGabarito()}
+            disabled={!enunciado.trim() || conferindoGabarito || printExtraindo}
+            title="Pedir à IA para resolver a questão e conferir o gabarito"
+            className="inline-flex items-center gap-1.5 text-[11px] font-semibold text-[var(--signal)] transition hover:underline disabled:cursor-not-allowed disabled:opacity-45 disabled:no-underline"
+          >
+            {conferindoGabarito ? (
+              <Loader2 size={12} className="animate-spin shrink-0" />
+            ) : (
+              <ShieldCheck size={12} className="shrink-0" />
+            )}
+            {conferindoGabarito ? "Conferindo gabarito…" : "Conferir gabarito (IA)"}
+          </button>
+          <span className="text-[10px] text-[color-mix(in_srgb,var(--ink)_35%,transparent)]">
+            {enunciado.length}/5000
+          </span>
+        </div>
+      ) : (
+        <p className="mt-0.5 text-right text-[10px] text-[color-mix(in_srgb,var(--ink)_35%,transparent)]">
+          {enunciado.length}/5000
+        </p>
+      )}
+
+      {/* Aviso compacto da conferência — resultado + aplicar/fechar */}
+      {isAlvosFlow && conferencia && (
+        <div
+          className={`mt-2 rounded-[var(--radius-btn)] border p-2.5 ${
+            conferencia.erro
+              ? "border-[color-mix(in_srgb,var(--warn)_35%,var(--line))] bg-[color-mix(in_srgb,var(--warn)_8%,var(--surface))]"
+              : conferencia.aplicado || conferencia.confere
+                ? "border-[color-mix(in_srgb,var(--ok)_35%,var(--line))] bg-[color-mix(in_srgb,var(--ok)_8%,var(--surface))]"
+                : "border-[color-mix(in_srgb,var(--signal)_30%,var(--line))] bg-[color-mix(in_srgb,var(--signal)_6%,var(--surface))]"
+          }`}
+        >
+          <div className="flex items-start justify-between gap-2">
+            <div className="min-w-0 flex-1">
+              {conferencia.erro ? (
+                <p className="text-xs font-medium leading-relaxed text-[var(--warn)]">
+                  {conferencia.erro}
+                </p>
+              ) : (
+                <>
+                  <p className="text-xs font-semibold leading-relaxed text-[var(--ink)]">
+                    {conferencia.aplicado
+                      ? `✓ Gabarito ${conferencia.gabarito_ia} aplicado ao enunciado.`
+                      : conferencia.gabarito_ia
+                        ? conferencia.confere === true
+                          ? `✓ IA confirma o gabarito atual (${conferencia.gabarito_ia}).`
+                          : conferencia.confere === false
+                            ? `IA sugere ${conferencia.gabarito_ia} — diverge do gabarito atual (${conferencia.gabarito_atual}).`
+                            : `IA sugere ${conferencia.gabarito_ia} (não há gabarito no texto).`
+                        : "A IA não conseguiu determinar o gabarito com segurança."}
+                  </p>
+                  {conferencia.explicacao && (
+                    <FormattedRuleText
+                      text={conferencia.explicacao}
+                      className="mt-1 text-[11px] leading-relaxed text-[color-mix(in_srgb,var(--ink)_65%,transparent)]"
+                    />
+                  )}
+                  {mostrarAplicarGabarito && conferenciaLetra && (
+                    <button
+                      type="button"
+                      onClick={() => aplicarGabarito(conferenciaLetra)}
+                      className="mt-1.5 inline-flex items-center gap-1 rounded-[var(--radius-btn)] border border-[color-mix(in_srgb,var(--signal)_40%,var(--line))] bg-[var(--surface)] px-2.5 py-1 text-[11px] font-semibold text-[var(--signal)] transition hover:bg-[var(--signal-soft)] active:scale-[0.98]"
+                    >
+                      <CheckCircle size={12} />
+                      Aplicar gabarito {conferenciaLetra}
+                    </button>
+                  )}
+                </>
+              )}
+            </div>
+            <button
+              type="button"
+              onClick={() => setConferencia(null)}
+              aria-label="Fechar conferência de gabarito"
+              className="shrink-0 rounded-full p-1 text-[color-mix(in_srgb,var(--ink)_45%,transparent)] transition hover:bg-[var(--mist)] hover:text-[var(--ink)]"
+            >
+              <X size={13} />
+            </button>
+          </div>
+        </div>
+      )}
     </div>
   );
 
