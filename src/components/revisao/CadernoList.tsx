@@ -46,11 +46,20 @@ import {
 import { useRevisao } from "./RevisaoProvider";
 
 function getCardContent(q: QuestaoCaderno) {
-  const rawLines = (q.aprendizado_chave || "")
-    .split("\n")
-    .map((l) => l.trim())
-    .filter(Boolean);
-  const meaningfulLines = rawLines.filter((l) => !/^[=\-_*~#]{3,}$/.test(l));
+  const cleanLines = (text: string) =>
+    text
+      .split("\n")
+      .map((l) => l.trim())
+      .filter(Boolean)
+      .filter((l) => !/^[=\-_*~#]{3,}$/.test(l));
+
+  const meaningfulLines = cleanLines(q.aprendizado_chave || "");
+  // Alvo sem Regra Aprendida (opcional no fluxo Alvos): o miolo do
+  // card deriva do enunciado colado, em vez de cair no placeholder genérico
+  const contentLines =
+    meaningfulLines.length > 0
+      ? meaningfulLines
+      : cleanLines(q.enunciado_texto || "");
 
   const cleanPrefixes = (text: string) =>
     text
@@ -60,7 +69,7 @@ function getCardContent(q: QuestaoCaderno) {
       )
       .trim();
 
-  const firstLine = meaningfulLines[0] || "";
+  const firstLine = contentLines[0] || "";
   const isHeaderLine = /^(FICHA RESUMO|RESUMO|MAPA|REGRA CHAVE|CONCEITO CHAVE)[\s:–-]/i.test(firstLine);
 
   let title = (q.assunto || "").trim();
@@ -68,20 +77,20 @@ function getCardContent(q: QuestaoCaderno) {
 
   // Se tem assunto definido
   if (title) {
-    if (isHeaderLine && meaningfulLines.length > 1) {
-      summary = meaningfulLines.slice(1).map(cleanPrefixes).join(" ");
+    if (isHeaderLine && contentLines.length > 1) {
+      summary = contentLines.slice(1).map(cleanPrefixes).join(" ");
     } else {
-      summary = meaningfulLines.map(cleanPrefixes).join(" ");
+      summary = contentLines.map(cleanPrefixes).join(" ");
     }
   } else if (isHeaderLine) {
     title = firstLine.replace(/^(FICHA RESUMO|RESUMO|MAPA|REGRA CHAVE|CONCEITO CHAVE)[\s:–-]+\s*/i, "").trim() || firstLine;
-    summary = meaningfulLines.slice(1).map(cleanPrefixes).join(" ");
+    summary = contentLines.slice(1).map(cleanPrefixes).join(" ");
   } else {
     // Se não tem assunto explícito, usa a primeira frase/termo como título
     const firstClean = cleanPrefixes(firstLine);
     const titleMatch = firstClean.split(/[.:;–—]/)[0]?.trim();
     title = titleMatch && titleMatch.length <= 65 ? titleMatch : firstClean.slice(0, 60);
-    summary = meaningfulLines.slice(1).map(cleanPrefixes).join(" ") || firstClean;
+    summary = contentLines.slice(1).map(cleanPrefixes).join(" ") || firstClean;
   }
 
   if (!summary) {
@@ -1182,10 +1191,17 @@ export function CadernoList({
                 </div>
               )}
 
-              <FormattedRuleText
-                text={readingQuestao.aprendizado_chave}
-                className="text-sm sm:text-[15px] font-normal text-[var(--ink)] leading-relaxed select-text"
-              />
+              {readingQuestao.aprendizado_chave?.trim() ? (
+                <FormattedRuleText
+                  text={readingQuestao.aprendizado_chave}
+                  className="text-sm sm:text-[15px] font-normal text-[var(--ink)] leading-relaxed select-text"
+                />
+              ) : (
+                <p className="text-sm italic text-[color-mix(in_srgb,var(--ink)_45%,transparent)]">
+                  Sem Regra Aprendida registrada — a reflexão pode ser
+                  adicionada depois do treino, editando esta ficha.
+                </p>
+              )}
 
               {readingQuestao.enunciado_texto && (
                 <div className="mt-4 rounded-[var(--radius-btn)] border border-[var(--line)] bg-[var(--mist)]/40 p-3 sm:p-4 text-xs space-y-1.5">
