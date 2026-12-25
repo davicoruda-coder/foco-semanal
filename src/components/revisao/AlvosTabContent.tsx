@@ -24,8 +24,9 @@ interface AlvosTabContentProps {
 /**
  * Aba "Alvos" da página Revisão: centraliza cadastro e treino de
  * Questões-Alvo. Reaproveita 100% da lógica da Etapa 3 — listagem via
- * `CadernoList` (filtrada por `is_exam_target`), captura via
- * `QuickCaptureForm` (pré-marcada pela página) e treino via
+ * `CadernoList` (filtrada por `is_exam_target`, com navegação em dois
+ * níveis: grade de pastas/matérias → fichas da matéria com espiral),
+ * captura via `QuickCaptureForm` (pré-marcada pela página) e treino via
  * `buildExamTargetSession` + `QuizRunner` — sem estado duplicado.
  */
 export function AlvosTabContent({
@@ -110,8 +111,8 @@ export function AlvosTabContent({
         </div>
       </div>
 
-      {/* Listagem reaproveitada do CadernoList (apenas is_exam_target):
-          badges de modo, edição, exclusão, busca e filtro por matéria */}
+      {/* Listagem reaproveitada do CadernoList (apenas is_exam_target, em
+          modo pastas: grade de matérias → fichas com espiral, sem sidebar) */}
       {semAlvos ? (
         <div className="rounded-[var(--radius)] border border-dashed border-[color-mix(in_srgb,var(--warn)_40%,var(--line))] bg-[var(--surface)] p-8 text-center space-y-3">
           <div className="mx-auto grid size-12 place-items-center rounded-2xl bg-[color-mix(in_srgb,var(--warn)_12%,var(--surface))] text-[var(--warn)]">
@@ -139,6 +140,7 @@ export function AlvosTabContent({
       ) : (
         <CadernoList
           examTargetOnly
+          pastaNavigation
           onGenerateWithAI={onGenerateWithAI}
         />
       )}

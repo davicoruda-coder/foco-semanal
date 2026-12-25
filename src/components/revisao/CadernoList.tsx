@@ -3,6 +3,7 @@
 import { useState, useMemo, useEffect } from "react";
 import {
   AlertCircle,
+  ArrowLeft,
   ExternalLink,
   Filter,
   GraduationCap,
@@ -43,6 +44,7 @@ import {
   type QuestaoCaderno,
   type StatusResultado,
 } from "@/lib/revisao/types";
+import { isPlayableExamTarget } from "@/lib/revisao/quiz-types";
 import { useRevisao } from "./RevisaoProvider";
 
 function getCardContent(q: QuestaoCaderno) {
@@ -103,15 +105,46 @@ function getCardContent(q: QuestaoCaderno) {
   };
 }
 
+/** Casamento de uma ficha com os filtros dropdown (banca, motivo do erro e
+ * situação) — reutilizado pela filtragem da mesa de fichas e pelas
+ * contagens dos cards de pasta do modo Alvos. */
+function matchQuestaoFiltro(
+  q: QuestaoCaderno,
+  banca: string,
+  causa: string,
+  resultado: string,
+): boolean {
+  return (
+    (banca === "todas" || q.banca === banca) &&
+    (causa === "todas" || q.causa_erro === causa) &&
+    (resultado === "todas" || q.status_resultado === resultado)
+  );
+}
+
+/** Card de pasta/matéria da visão inicial da aba Alvos. */
+interface PastaCardInfo {
+  nome: string;
+  /** Total de fichas da matéria. */
+  total: number;
+  /** Fichas jogáveis no modo Simulado (múltipla escolha com gabarito). */
+  jogaveis: number;
+  /** Fichas que casam com os filtros dropdown ativos. */
+  comFiltros: number;
+}
+
 export function CadernoList({
   onGenerateWithAI,
   onNewQuestao,
   examTargetOnly = false,
+  pastaNavigation = false,
 }: {
   onGenerateWithAI?: (texto: string, disciplina: string) => void;
   onNewQuestao?: () => void;
   /** Modo aba "Alvos": lista apenas questões com is_exam_target = true. */
   examTargetOnly?: boolean;
+  /** Modo aba "Alvos": navegação em dois níveis (grade de pastas/matérias →
+   * fichas da matéria), sem a sidebar de cadernos — largura total. */
+  pastaNavigation?: boolean;
 } = {}) {
   const {
     questoes: allQuestoes,
@@ -148,6 +181,10 @@ export function CadernoList({
   };
 
   const [showFilters, setShowFilters] = useState(false);
+
+  // Modo pastas (aba Alvos): matéria aberta na visão interna — null mantém
+  // a visão inicial de pastas/matérias
+  const [selectedPasta, setSelectedPasta] = useState<string | null>(null);
 
   const activeDropdownFiltersCount = useMemo(() => {
     let count = 0;
@@ -294,15 +331,77 @@ export function CadernoList({
     );
   }, [disciplinaCounts]);
 
+  // Modo pastas (aba Alvos): escopo da listagem — todas as fichas na visão
+  // inicial ou apenas as da matéria aberta na visão interna
+  const questoesNoEscopo = useMemo(() => {
+    if (!pastaNavigation || !selectedPasta) return questoes;
+    return questoes.filter(
+      (q) => (q.disciplina?.trim() || "Outras") === selectedPasta,
+    );
+  }, [questoes, pastaNavigation, selectedPasta]);
+
+  // Modo pastas: estatísticas por matéria que alimentam os cards de pasta
+  // (total, jogáveis para o Simulado e quantas casam com os filtros ativos)
+  const pastasInfo = useMemo<PastaCardInfo[]>(() => {
+    if (!pastaNavigation) return [];
+    return disciplinas.map((nome) => {
+      const daPasta = questoes.filter(
+        (q) => (q.disciplina?.trim() || "Outras") === nome,
+      );
+      return {
+        nome,
+        total: daPasta.length,
+        jogaveis: daPasta.filter(isPlayableExamTarget).length,
+        comFiltros: daPasta.filter((q) =>
+          matchQuestaoFiltro(q, bancaFiltro, causaFiltro, resultadoFiltro),
+        ).length,
+      };
+    });
+  }, [
+    pastaNavigation,
+    disciplinas,
+    questoes,
+    bancaFiltro,
+    causaFiltro,
+    resultadoFiltro,
+  ]);
+
+  // Grade de pastas da visão inicial: com busca, casam pelo nome da matéria
+  // (fichas específicas aparecem como resultados diretos abaixo da grade);
+  // sem busca, os filtros dropdown escondem pastas sem fichas correspondentes
+  const pastasVisiveis = useMemo(() => {
+    if (!pastaNavigation || selectedPasta) return [];
+    const term = search.trim().toLowerCase();
+    return pastasInfo.filter((p) => {
+      const nomeCasa = !term || p.nome.toLowerCase().includes(term);
+      const filtrosCasam =
+        activeDropdownFiltersCount === 0 || p.comFiltros > 0;
+      return nomeCasa && filtrosCasam;
+    });
+  }, [
+    pastaNavigation,
+    selectedPasta,
+    pastasInfo,
+    search,
+    activeDropdownFiltersCount,
+  ]);
+
   // Filtragem local instantânea
   const questoesFiltradas = useMemo(() => {
-    return questoes.filter((q) => {
-      if (bancaFiltro !== "todas" && q.banca !== bancaFiltro) return false;
-      if (disciplinaFiltro !== "todas" && q.disciplina !== disciplinaFiltro)
+    return questoesNoEscopo.filter((q) => {
+      // No modo pastas a matéria é escolhida navegando pelos cards de pasta
+      if (
+        !pastaNavigation &&
+        disciplinaFiltro !== "todas" &&
+        q.disciplina !== disciplinaFiltro
+      ) {
         return false;
-      if (causaFiltro !== "todas" && q.causa_erro !== causaFiltro) return false;
-      if (resultadoFiltro !== "todas" && q.status_resultado !== resultadoFiltro)
+      }
+      if (
+        !matchQuestaoFiltro(q, bancaFiltro, causaFiltro, resultadoFiltro)
+      ) {
         return false;
+      }
 
       if (search.trim()) {
         const term = search.toLowerCase();
@@ -325,7 +424,7 @@ export function CadernoList({
       }
       return true;
     });
-  }, [questoes, bancaFiltro, disciplinaFiltro, causaFiltro, resultadoFiltro, search]);
+  }, [questoesNoEscopo, pastaNavigation, disciplinaFiltro, bancaFiltro, causaFiltro, resultadoFiltro, search]);
 
 
   // Navegação no Modal de Leitura
@@ -514,6 +613,69 @@ export function CadernoList({
     );
   };
 
+  // Modo pastas, visão inicial: fichas que casam com a busca — resultados
+  // diretos além dos cards de pasta cujo nome casou com o termo
+  const resultadosDiretos =
+    pastaNavigation && !selectedPasta && search.trim() !== ""
+      ? questoesFiltradas
+      : [];
+
+  // Card de pasta/matéria (visão inicial da aba Alvos): o mesmo estilo
+  // limpo dos cards de deck da aba Flashcards — ícone, nome, badge de
+  // quantidade e ação de abrir (a espiral do caderno fica exclusiva das
+  // fichas da visão interna)
+  const renderPastaCard = (pasta: PastaCardInfo) => {
+    // Com filtros dropdown ativos o badge reflete quantas fichas casam;
+    // sem filtros, o total da matéria
+    const fichas =
+      activeDropdownFiltersCount > 0 ? pasta.comFiltros : pasta.total;
+    return (
+      <div
+        key={pasta.nome}
+        onClick={() => setSelectedPasta(pasta.nome)}
+        className="group surface rounded-[var(--radius)] border border-[var(--line)] bg-[var(--surface)] p-4 sm:p-5 flex flex-col justify-between gap-4 transition shadow-[var(--shadow-xs)] hover:border-[color-mix(in_srgb,var(--warn)_45%,var(--line))] hover:shadow-md cursor-pointer"
+        title={`Abrir as Questões-Alvo de ${pasta.nome}`}
+      >
+        <div>
+          <div className="flex items-center gap-2.5 min-w-0">
+            <div className="grid size-9 shrink-0 place-items-center rounded-xl bg-[color-mix(in_srgb,var(--warn)_14%,var(--surface))] text-[var(--warn)] transition-transform group-hover:scale-105">
+              <Folder size={18} />
+            </div>
+            <h4
+              className="font-display font-semibold text-base text-[var(--ink)] truncate"
+              title={pasta.nome}
+            >
+              {pasta.nome}
+            </h4>
+          </div>
+
+          <div className="mt-4 flex flex-wrap items-center gap-2 text-xs">
+            <span className="inline-flex items-center gap-1 rounded-full bg-[color-mix(in_srgb,var(--warn)_12%,var(--surface))] text-[var(--warn)] border border-[color-mix(in_srgb,var(--warn)_25%,transparent)] px-2.5 py-0.5 font-semibold text-[11px]">
+              <Target size={11} />
+              {fichas} {fichas === 1 ? "questão-alvo" : "questões-alvo"}
+            </span>
+            {pasta.jogaveis > 0 && (
+              <span className="text-[11px] font-medium text-[color-mix(in_srgb,var(--ink)_55%,transparent)]">
+                {pasta.jogaveis} {pasta.jogaveis === 1 ? "jogável" : "jogáveis"}
+              </span>
+            )}
+          </div>
+        </div>
+
+        <div className="pt-3 border-t border-[var(--line)]/50">
+          <button
+            type="button"
+            onClick={() => setSelectedPasta(pasta.nome)}
+            className="w-full inline-flex items-center justify-center gap-1.5 rounded-[var(--radius-btn)] bg-[var(--warn)] py-2 text-xs sm:text-sm font-semibold text-white dark:text-neutral-950 shadow-sm transition hover:brightness-110 active:scale-95"
+          >
+            <FolderOpen size={13} />
+            Abrir pasta
+          </button>
+        </div>
+      </div>
+    );
+  };
+
   return (
     <div className="space-y-4">
       {/* Barra de Busca e Filtros Rápidos Compacta */}
@@ -628,25 +790,32 @@ export function CadernoList({
         {/* Painel Expansível de Filtros Perfeitamente Alinhado em Grid */}
         {showFilters && (
           <div className="pt-2.5 border-t border-[var(--line)]/60 space-y-2.5">
-            <div className="grid grid-cols-2 sm:grid-cols-4 gap-2 sm:gap-2.5">
-              {/* Filtro 1: Disciplina */}
-              <div>
-                <label className="block text-[10px] sm:text-[10.5px] font-bold uppercase tracking-wider text-[color-mix(in_srgb,var(--ink)_55%,transparent)] mb-1 truncate">
-                  Disciplina
-                </label>
-                <select
-                  value={disciplinaFiltro}
-                  onChange={(e) => setDisciplinaFiltro(e.target.value)}
-                  className="w-full rounded-[var(--radius-btn)] border border-[var(--line)] bg-[var(--mist)] px-2.5 py-1.5 text-xs text-[var(--ink)] outline-none cursor-pointer hover:border-[var(--signal)] focus:border-[var(--signal)] transition truncate"
-                >
-                  <option value="todas">Todas as Disciplinas</option>
-                  {disciplinas.map((d) => (
-                    <option key={d} value={d}>
-                      {d}
-                    </option>
-                  ))}
-                </select>
-              </div>
+            <div
+              className={`grid grid-cols-2 ${
+                pastaNavigation ? "sm:grid-cols-3" : "sm:grid-cols-4"
+              } gap-2 sm:gap-2.5`}
+            >
+              {/* Filtro 1: Disciplina — oculto no modo pastas (a matéria é
+                  escolhida navegando pelos cards de pasta) */}
+              {!pastaNavigation && (
+                <div>
+                  <label className="block text-[10px] sm:text-[10.5px] font-bold uppercase tracking-wider text-[color-mix(in_srgb,var(--ink)_55%,transparent)] mb-1 truncate">
+                    Disciplina
+                  </label>
+                  <select
+                    value={disciplinaFiltro}
+                    onChange={(e) => setDisciplinaFiltro(e.target.value)}
+                    className="w-full rounded-[var(--radius-btn)] border border-[var(--line)] bg-[var(--mist)] px-2.5 py-1.5 text-xs text-[var(--ink)] outline-none cursor-pointer hover:border-[var(--signal)] focus:border-[var(--signal)] transition truncate"
+                  >
+                    <option value="todas">Todas as Disciplinas</option>
+                    {disciplinas.map((d) => (
+                      <option key={d} value={d}>
+                        {d}
+                      </option>
+                    ))}
+                  </select>
+                </div>
+              )}
 
               {/* Filtro 2: Banca */}
               <div>
@@ -734,7 +903,7 @@ export function CadernoList({
         {!showFilters && activeDropdownFiltersCount > 0 && (
           <div className="flex flex-wrap items-center gap-1.5 pt-1.5 border-t border-[var(--line)]/50 text-xs">
             <span className="text-[11px] text-[color-mix(in_srgb,var(--ink)_55%,transparent)]">Filtros:</span>
-            {disciplinaFiltro !== "todas" && (
+            {!pastaNavigation && disciplinaFiltro !== "todas" && (
               <span className="inline-flex items-center gap-1 rounded-full bg-[var(--signal-soft)] text-[var(--signal)] border border-[var(--signal)]/30 px-2 py-0.5 text-[11px] font-medium">
                 {disciplinaFiltro}
                 <button
@@ -797,10 +966,14 @@ export function CadernoList({
         )}
       </div>
 
-      {/* Lista ou Grade de Registros com Master-Detail (Sidebar de Cadernos + Mesa de Fichas) */}
+      {/* Lista ou Grade de Registros — aba Caderno: Master-Detail (sidebar de
+          cadernos + mesa de fichas); aba Alvos: navegação pastas → fichas em
+          largura total */}
       {questoesLoading ? (
         <div className="py-12 text-center text-sm text-[color-mix(in_srgb,var(--ink)_50%,transparent)]">
-          Carregando questões do caderno...
+          {examTargetOnly
+            ? "Carregando Questões-Alvo..."
+            : "Carregando questões do caderno..."}
         </div>
       ) : questoes.length === 0 ? (
         <div className="rounded-[var(--radius)] border border-dashed border-[var(--line)] p-8 text-center space-y-3">
@@ -825,6 +998,148 @@ export function CadernoList({
               <Plus size={16} strokeWidth={2.2} />
               Anotar no Caderno
             </button>
+          )}
+        </div>
+      ) : pastaNavigation ? (
+        /* Aba Alvos: navegação em dois níveis sem sidebar — grade de
+           pastas/matérias na visão inicial e, ao abrir uma pasta, as fichas
+           daquela matéria (com a espiral do caderno) */
+        <div className="space-y-4">
+          {selectedPasta ? (
+            <>
+              {/* Visão interna: voltar + nome da matéria + contagem de fichas */}
+              <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-2.5">
+                <button
+                  type="button"
+                  onClick={() => setSelectedPasta(null)}
+                  className="inline-flex items-center gap-1.5 self-start text-xs sm:text-sm font-semibold text-[var(--signal)] hover:underline transition"
+                >
+                  <ArrowLeft size={15} />
+                  Voltar para matérias
+                </button>
+                <div className="flex items-center gap-2 min-w-0">
+                  <div className="grid size-8 shrink-0 place-items-center rounded-lg bg-[color-mix(in_srgb,var(--warn)_14%,var(--surface))] text-[var(--warn)]">
+                    <FolderOpen size={15} />
+                  </div>
+                  <span
+                    className="font-bold text-sm sm:text-base text-[var(--ink)] truncate"
+                    title={selectedPasta}
+                  >
+                    {selectedPasta}
+                  </span>
+                  <span className="rounded-full bg-[color-mix(in_srgb,var(--warn)_12%,var(--surface))] text-[var(--warn)] font-bold font-mono text-[11px] px-2.5 py-0.5 border border-[color-mix(in_srgb,var(--warn)_25%,transparent)] shrink-0">
+                    {questoesFiltradas.length}{" "}
+                    {questoesFiltradas.length === 1 ? "ficha" : "fichas"}
+                  </span>
+                </div>
+              </div>
+
+              {questoesFiltradas.length === 0 ? (
+                <div className="rounded-[var(--radius)] border border-dashed border-[var(--line)] bg-[var(--surface)] p-8 text-center space-y-3">
+                  <Target
+                    size={32}
+                    className="mx-auto text-[color-mix(in_srgb,var(--ink)_35%,transparent)]"
+                  />
+                  <div className="max-w-md mx-auto">
+                    <p className="text-sm font-semibold text-[var(--ink)]">
+                      Nenhuma ficha de {selectedPasta} encontrada
+                    </p>
+                    <p className="mt-1 text-xs text-[color-mix(in_srgb,var(--ink)_50%,transparent)] leading-relaxed">
+                      {hasActiveFilters
+                        ? "A busca e os filtros ativos não casam com nenhuma Questão-Alvo desta matéria."
+                        : `Esta matéria não possui mais Questões-Alvo — volte para escolher outra.`}
+                    </p>
+                  </div>
+                  {hasActiveFilters && (
+                    <button
+                      type="button"
+                      onClick={handleClearFilters}
+                      className="inline-flex items-center gap-1.5 rounded-[var(--radius-btn)] border border-[var(--line)] bg-[var(--mist)] hover:bg-[var(--surface)] px-3 py-1.5 text-xs font-semibold text-[var(--ink)] transition"
+                    >
+                      <RotateCcw size={13} />
+                      Limpar Filtros
+                    </button>
+                  )}
+                </div>
+              ) : (
+                <div
+                  className={
+                    viewMode === "grid"
+                      ? "grid grid-cols-1 md:grid-cols-2 xl:grid-cols-3 2xl:grid-cols-4 gap-3 sm:gap-3.5"
+                      : "space-y-2.5"
+                  }
+                >
+                  {questoesFiltradas.map(renderCard)}
+                </div>
+              )}
+            </>
+          ) : pastasVisiveis.length === 0 && resultadosDiretos.length === 0 ? (
+            <div className="rounded-[var(--radius)] border border-dashed border-[var(--line)] bg-[var(--surface)] p-8 text-center space-y-3">
+              <Search
+                size={32}
+                className="mx-auto text-[color-mix(in_srgb,var(--ink)_35%,transparent)]"
+              />
+              <div className="max-w-md mx-auto">
+                <p className="text-sm font-semibold text-[var(--ink)]">
+                  Nenhuma Questão-Alvo encontrada
+                </p>
+                <p className="mt-1 text-xs text-[color-mix(in_srgb,var(--ink)_50%,transparent)] leading-relaxed">
+                  Nenhuma matéria ou ficha casa com a busca e os filtros
+                  ativos.
+                </p>
+              </div>
+              <button
+                type="button"
+                onClick={handleClearFilters}
+                className="inline-flex items-center gap-1.5 rounded-[var(--radius-btn)] border border-[var(--line)] bg-[var(--mist)] hover:bg-[var(--surface)] px-3 py-1.5 text-xs font-semibold text-[var(--ink)] transition"
+              >
+                <RotateCcw size={13} />
+                Limpar Filtros
+              </button>
+            </div>
+          ) : (
+            <>
+              {/* Visão inicial: grade de pastas/matérias (mesmo estilo dos
+                  cards de deck da aba Flashcards) */}
+              {pastasVisiveis.length > 0 && (
+                <section className="space-y-3">
+                  <div className="flex items-center gap-2 border-b border-[var(--line)] pb-3">
+                    <h3 className="font-display text-base font-bold text-[var(--ink)] sm:text-lg">
+                      {search.trim() ? "Matérias encontradas" : "Matérias"}
+                    </h3>
+                    <span className="rounded-full bg-[var(--mist)] px-2 py-0.5 text-xs font-mono font-semibold text-[color-mix(in_srgb,var(--ink)_60%,transparent)]">
+                      {pastasVisiveis.length}
+                    </span>
+                  </div>
+                  <div className="grid gap-3.5 sm:grid-cols-2 lg:grid-cols-3 2xl:grid-cols-4">
+                    {pastasVisiveis.map(renderPastaCard)}
+                  </div>
+                </section>
+              )}
+
+              {/* Busca com termo específico: resultados diretos de fichas */}
+              {resultadosDiretos.length > 0 && (
+                <section className="space-y-3">
+                  <div className="flex items-center gap-2 border-b border-[var(--line)] pb-3">
+                    <h3 className="font-display text-base font-bold text-[var(--ink)] sm:text-lg">
+                      Fichas encontradas
+                    </h3>
+                    <span className="rounded-full bg-[var(--mist)] px-2 py-0.5 text-xs font-mono font-semibold text-[color-mix(in_srgb,var(--ink)_60%,transparent)]">
+                      {resultadosDiretos.length}
+                    </span>
+                  </div>
+                  <div
+                    className={
+                      viewMode === "grid"
+                        ? "grid grid-cols-1 md:grid-cols-2 xl:grid-cols-3 2xl:grid-cols-4 gap-3 sm:gap-3.5"
+                        : "space-y-2.5"
+                    }
+                  >
+                    {resultadosDiretos.map(renderCard)}
+                  </div>
+                </section>
+              )}
+            </>
           )}
         </div>
       ) : (
