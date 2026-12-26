@@ -121,7 +121,7 @@ const TOPICS: TutorialTopic[] = [
       "O estudo reverso direciona seu tempo cirurgicamente para as suas reais deficiências em exercícios, provas e simulados (seja para faculdade, certificações ou concursos).",
     steps: [
       "Na aba Fixar, clique em '+ Anotar no Caderno' logo após errar ou ter dúvida em uma questão, exercício ou prova.",
-      "Preencha os dados essenciais: Disciplina, Assunto, Causa do Erro (Atenção, Teoria ou Interpretação) e a Regra Aprendida / O que não esquecer.",
+      "Preencha os dados essenciais: Disciplina, Assunto e Causa do Erro (Atenção, Teoria ou Interpretação). A Regra Aprendida / O que não esquecer é opcional — registre-a já ou depois, editando a ficha.",
       "Flashcards com Texto ou Fotos: formule seus próprios cartões manuais ou gere com IA. Cada lado (Frente e Verso) suporta texto, foto/print ou formato híbrido. Você pode colar prints diretamente com Ctrl+V, arrastar a imagem para o campo ou clicar em 'Anexar foto ou print'.",
       "Edição Imediata durante o Treino: notou um erro de digitação ou quer enriquecer a resposta enquanto estuda? Basta tocar no botão de lápis (Editar) ou teclar 'E' no computador para ajustar o card na hora sem perder sua sessão.",
       "Modo Foco Imersivo: use o botão 'Modo Foco' no player para treinar em tela cheia sem distrações, ideal para imersões longas.",

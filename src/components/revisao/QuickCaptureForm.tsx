@@ -294,12 +294,12 @@ export function QuickCaptureForm({
     [disciplina, deckLabelCandidates],
   );
 
-  /* No fluxo Alvos a Regra Aprendida é opcional — mas a geração de
-     flashcard com IA analisa exatamente esse texto (ver
-     /api/revisao/gerar-flashcards, modo "caderno"). Sem regra, a opção
+  /* A Regra Aprendida é opcional — mas a geração de flashcard com IA
+     analisa exatamente esse texto (ver /api/revisao/gerar-flashcards,
+     modo "caderno", que exige conteúdo mínimo). Sem regra, a opção
      fica desabilitada; a desmarcação acontece no próprio onChange do
      textarea quando a regra esvazia (sem efeito em cascata). */
-  const aiFlashcardBlocked = isAlvosFlow && !aprendizado.trim();
+  const aiFlashcardBlocked = !aprendizado.trim();
 
   /* Derivar link e código do campo inteligente */
   const parseCodigoOuLink = useCallback(
@@ -579,15 +579,8 @@ export function QuickCaptureForm({
         });
         return;
       }
-      // Regra aprendida: obrigatória no Caderno de Erros; opcional no
-      // fluxo Alvos (a questão colada no enunciado já é o registro)
-      if (!isAlvosFlow && !aprendizado.trim()) {
-        setFeedback({
-          ok: false,
-          msg: "Escreva a regra aprendida.",
-        });
-        return;
-      }
+      // Regra Aprendida é opcional: sem texto, salva como string vazia
+      // (mesmo padrão dos outros campos opcionais, ver clampText no store)
       if (linkVideo && !URL_REGEX.test(linkVideo)) {
         setFeedback({
           ok: false,
@@ -1158,36 +1151,33 @@ export function QuickCaptureForm({
         </div>
       </div>
 
-      {/* Regra Aprendida — obrigatória no Caderno de Erros; opcional no
-          fluxo Alvos (a questão colada no topo já é o registro; a
-          reflexão pode amadurecer depois do treino) */}
+      {/* Regra Aprendida — opcional em todos os fluxos (a reflexão pode
+          amadurecer depois do treino e ser adicionada editando a ficha);
+          a geração de flashcard com IA continua exigindo esse texto */}
       <div>
         <label className="mb-1 block text-xs font-medium uppercase tracking-wider text-[color-mix(in_srgb,var(--ink)_55%,transparent)]">
-          📌 Regra Aprendida{!isAlvosFlow && " *"}
-          {isAlvosFlow && (
-            <span className="ml-1 text-[10px] font-normal normal-case tracking-normal text-[color-mix(in_srgb,var(--ink)_40%,transparent)]">
-              (opcional)
-            </span>
-          )}
+          📌 Regra Aprendida
+          <span className="ml-1 text-[10px] font-normal normal-case tracking-normal text-[color-mix(in_srgb,var(--ink)_40%,transparent)]">
+            (opcional)
+          </span>
         </label>
         <textarea
           value={aprendizado}
           onChange={(e) => {
             const next = e.target.value;
             setAprendizado(next);
-            // Fluxo Alvos: regra esvaziada com o flashcard IA marcado →
-            // desmarca a geração (a IA analisa esse texto; sem ele a
-            // opção fica desabilitada) direto no evento, sem efeito
-            if (isAlvosFlow && criarFlashcard && !next.trim()) {
+            // Regra esvaziada com o flashcard IA marcado → desmarca a
+            // geração (a IA analisa esse texto; sem ele a opção fica
+            // desabilitada) direto no evento, sem efeito em cascata
+            if (criarFlashcard && !next.trim()) {
               setCriarFlashcard(false);
             }
           }}
           placeholder={
             isAlvosFlow
               ? "O que você quer lembrar desta questão na hora da prova… (pode ficar em branco)"
-              : "A regra definitiva para não errar novamente…"
+              : "A regra definitiva para não errar novamente… (pode ficar em branco)"
           }
-          required={!isAlvosFlow}
           rows={4}
           maxLength={8000}
           className="w-full min-h-[96px] resize-y rounded-[var(--radius-btn)] border border-[var(--line)] bg-[var(--surface)] px-3 py-2.5 text-sm text-[var(--ink)] outline-none transition placeholder:text-[color-mix(in_srgb,var(--ink)_35%,transparent)] focus:border-[var(--signal)] focus:ring-2 focus:ring-[var(--signal-soft)] leading-relaxed"

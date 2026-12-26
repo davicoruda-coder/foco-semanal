@@ -56,8 +56,8 @@ function getCardContent(q: QuestaoCaderno) {
       .filter((l) => !/^[=\-_*~#]{3,}$/.test(l));
 
   const meaningfulLines = cleanLines(q.aprendizado_chave || "");
-  // Alvo sem Regra Aprendida (opcional no fluxo Alvos): o miolo do
-  // card deriva do enunciado colado, em vez de cair no placeholder genérico
+  // Sem Regra Aprendida (campo opcional): o miolo do card deriva do
+  // enunciado colado, em vez de cair no placeholder genérico
   const contentLines =
     meaningfulLines.length > 0
       ? meaningfulLines
@@ -242,7 +242,13 @@ export function CadernoList({
     const prefix = [q.banca ? `[${q.banca}]` : "", q.disciplina, q.assunto ? `› ${q.assunto}` : ""].filter(Boolean).join(" ");
     const detalhe = q.enunciado_texto ? `\n\n${q.enunciado_texto.slice(0, 250)}${q.enunciado_texto.length > 250 ? "…" : ""}` : q.codigo_questao ? `\n\nQuestão #${q.codigo_questao}` : "";
     setCardFrente(`${prefix}${detalhe}`);
-    setCardVerso(`📌 ${q.aprendizado_chave}`);
+    // Sem regra aprendida o verso nasce vazio — evita salvar um card
+    // com o marcador "📌" órfão (o campo é opcional)
+    setCardVerso(
+      q.aprendizado_chave?.trim()
+        ? `📌 ${q.aprendizado_chave.trim()}`
+        : "",
+    );
     setCardFrenteImg(null);
     setCardVersoImg(null);
     setManualCardFeedback(null);
@@ -291,7 +297,10 @@ export function CadernoList({
       q.assunto ? `Assunto: ${q.assunto}` : "",
       q.codigo_questao ? `Código: #${q.codigo_questao}` : "",
       q.enunciado_texto ? `Enunciado:\n${q.enunciado_texto}` : "",
-      `Regra Aprendida / Resumo:\n${q.aprendizado_chave}`,
+      // Regra Aprendida é opcional: sem texto, o rótulo não é enviado
+      q.aprendizado_chave?.trim()
+        ? `Regra Aprendida / Resumo:\n${q.aprendizado_chave.trim()}`
+        : "",
     ].filter(Boolean).join("\n\n");
     onGenerateWithAI(parts, q.disciplina);
   };
@@ -564,19 +573,21 @@ export function CadernoList({
               className="flex items-center gap-1"
               onClick={(e) => e.stopPropagation()}
             >
-              <button
-                type="button"
-                onClick={() => handleCopy(q.id, q.aprendizado_chave)}
-                className="rounded p-1 text-[color-mix(in_srgb,var(--ink)_50%,transparent)] hover:bg-[var(--mist)] hover:text-[var(--ink)] transition"
-                title="Copiar regra"
-                aria-label="Copiar regra"
-              >
-                {copiedId === q.id ? (
-                  <Check size={14} className="text-[var(--ok)]" />
-                ) : (
-                  <Copy size={14} />
-                )}
-              </button>
+              {q.aprendizado_chave?.trim() ? (
+                <button
+                  type="button"
+                  onClick={() => handleCopy(q.id, q.aprendizado_chave)}
+                  className="rounded p-1 text-[color-mix(in_srgb,var(--ink)_50%,transparent)] hover:bg-[var(--mist)] hover:text-[var(--ink)] transition"
+                  title="Copiar regra"
+                  aria-label="Copiar regra"
+                >
+                  {copiedId === q.id ? (
+                    <Check size={14} className="text-[var(--ok)]" />
+                  ) : (
+                    <Copy size={14} />
+                  )}
+                </button>
+              ) : null}
               {onGenerateWithAI && (
                 <button
                   type="button"
@@ -1513,8 +1524,8 @@ export function CadernoList({
                 />
               ) : (
                 <p className="text-sm italic text-[color-mix(in_srgb,var(--ink)_45%,transparent)]">
-                  Sem Regra Aprendida registrada — a reflexão pode ser
-                  adicionada depois do treino, editando esta ficha.
+                  Sem Regra Aprendida registrada — você pode adicioná-la
+                  depois editando esta ficha.
                 </p>
               )}
 
@@ -1562,23 +1573,25 @@ export function CadernoList({
             {/* Barra de Ações Fixa no Rodapé da Ficha */}
             <div className="flex flex-wrap items-center justify-between gap-2 border-t border-[var(--line)] bg-[var(--surface)] px-4 py-3 sm:px-6">
               <div className="flex flex-wrap items-center gap-2">
-                <button
-                  type="button"
-                  onClick={() => handleCopy(readingQuestao.id, readingQuestao.aprendizado_chave)}
-                  className="inline-flex items-center gap-1.5 rounded-[var(--radius-btn)] border border-[var(--line)] bg-[var(--surface)] px-3 py-1.5 text-xs font-medium text-[var(--ink)] hover:border-[var(--signal)] hover:text-[var(--signal)] transition active:scale-95"
-                >
-                  {copiedId === readingQuestao.id ? (
-                    <>
-                      <Check size={13} className="text-[var(--ok)]" />
-                      <span className="text-[var(--ok)] font-semibold">Copiado!</span>
-                    </>
-                  ) : (
-                    <>
-                      <Copy size={13} />
-                      <span>Copiar Regra</span>
-                    </>
-                  )}
-                </button>
+                {readingQuestao.aprendizado_chave?.trim() ? (
+                  <button
+                    type="button"
+                    onClick={() => handleCopy(readingQuestao.id, readingQuestao.aprendizado_chave)}
+                    className="inline-flex items-center gap-1.5 rounded-[var(--radius-btn)] border border-[var(--line)] bg-[var(--surface)] px-3 py-1.5 text-xs font-medium text-[var(--ink)] hover:border-[var(--signal)] hover:text-[var(--signal)] transition active:scale-95"
+                  >
+                    {copiedId === readingQuestao.id ? (
+                      <>
+                        <Check size={13} className="text-[var(--ok)]" />
+                        <span className="text-[var(--ok)] font-semibold">Copiado!</span>
+                      </>
+                    ) : (
+                      <>
+                        <Copy size={13} />
+                        <span>Copiar Regra</span>
+                      </>
+                    )}
+                  </button>
+                ) : null}
 
                 {onGenerateWithAI && (
                   <button
